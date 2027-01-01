@@ -7,6 +7,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { createStory } from "@/services/storyService";
+import { getMediaFileError, MEDIA_ACCEPT } from "@/lib/media";
 
 export default function CreateStoryDialog({ open, onOpenChange, onStoryCreated }) {
   const [file, setFile] = useState(null);
@@ -21,13 +22,11 @@ export default function CreateStoryDialog({ open, onOpenChange, onStoryCreated }
     const selected = e.target.files?.[0];
     if (!selected) return;
 
-    if (!selected.type.startsWith("image/") && !selected.type.startsWith("video/")) {
-      toast.error("Please select a valid image or video file.");
-      return;
-    }
+    const fileError = getMediaFileError(selected);
 
-    if (selected.size > 50 * 1024 * 1024) {
-      toast.error("File size must be under 50 MB.");
+    if (fileError) {
+      toast.error(fileError);
+      e.target.value = "";
       return;
     }
 
@@ -76,7 +75,9 @@ export default function CreateStoryDialog({ open, onOpenChange, onStoryCreated }
     <Dialog
       open={open}
       onOpenChange={(newOpen) => {
-        if (!newOpen && !uploading) handleReset();
+        // Stay open until the upload finishes, so its result isn't missed.
+        if (uploading) return;
+        if (!newOpen) handleReset();
         onOpenChange(newOpen);
       }}
     >
@@ -89,7 +90,11 @@ export default function CreateStoryDialog({ open, onOpenChange, onStoryCreated }
           <button
             type="button"
             disabled={uploading}
-            onClick={() => onOpenChange(false)}
+            onClick={() => {
+              handleReset();
+              onOpenChange(false);
+            }}
+            aria-label="Close"
             className="flex size-8 items-center justify-center rounded-full hover:bg-gray-100 dark:hover:bg-[#383838]"
           >
             <X size={19} />
@@ -141,7 +146,7 @@ export default function CreateStoryDialog({ open, onOpenChange, onStoryCreated }
           <input
             ref={fileInputRef}
             type="file"
-            accept="image/*,video/*"
+            accept={MEDIA_ACCEPT}
             onChange={handleFileChange}
             className="hidden"
           />

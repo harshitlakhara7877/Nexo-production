@@ -18,10 +18,21 @@ export const AuthProvider = ({ children }) => {
     }
   };
 
+  // Login and register only return a short user summary (`id`, no `_id` or
+  // `following`), so load the same full user that a page refresh would.
+  const loadSessionUser = async (summary) => {
+    try {
+      const response = await api.get("/user/me");
+      setUser(response.data.user);
+    } catch {
+      setUser({ ...summary, _id: summary?._id ?? summary?.id });
+    }
+  };
+
   const login = async (credentials) => {
     const response = await api.post("/auth/login", credentials);
 
-    setUser(response.data.user);
+    await loadSessionUser(response.data.user);
 
     return response.data;
   };
@@ -29,7 +40,7 @@ export const AuthProvider = ({ children }) => {
   const register = async (userData) => {
     const response = await api.post("/auth/register", userData);
 
-    setUser(response.data.user);
+    await loadSessionUser(response.data.user);
 
     return response.data;
   };
@@ -39,6 +50,16 @@ export const AuthProvider = ({ children }) => {
       await api.post("/auth/logout");
     } finally {
       setUser(null);
+    }
+  };
+
+  // Reload after a dropped connection. Keeps the current user if it fails.
+  const refreshUser = async () => {
+    try {
+      const response = await api.get("/user/me");
+      if (response.data?.user) setUser(response.data.user);
+    } catch (error) {
+      console.error("Refresh user error:", error);
     }
   };
 
@@ -52,6 +73,7 @@ export const AuthProvider = ({ children }) => {
         user,
         setUser,
         loading,
+        refreshUser,
         login,
         register,
         logout,

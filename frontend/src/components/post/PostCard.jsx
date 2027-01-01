@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import {
   Bookmark,
   Heart,
@@ -9,18 +9,13 @@ import {
 import { Avatar, AvatarFallback, AvatarImage } from "../ui/avatar";
 import CommentDialog from "./CommentDialog";
 import { useNavigate } from "react-router-dom";
-import {
-  likePost,
-  dislikePost,
-  addComment,
-  toggleBookmark,
-  deletePost,
-} from "@/services/postService";
+import { addComment } from "@/services/postService";
 import { reportUser } from "@/services/messageService";
-import { followOrUnfollow } from "@/services/userService";
+import { useFollow } from "@/context/FollowContext";
+import { usePosts } from "@/context/PostContext";
+import { useBookmark } from "@/hooks/useBookmark";
 import { toast } from "sonner";
 import { Dialog, DialogContent, DialogTrigger } from "../ui/dialog";
-import { Button } from "../ui/button";
 import { useAuth } from "@/context/AuthContext";
 import SharePostDialog from "./SharePostDialog";
 import ReportDialog from "@/components/message/ReportDialog";
@@ -31,24 +26,20 @@ const PostCard = ({ post }) => {
 
   const author = post?.author;
 
-  const [isLiked, setIsLiked] = useState(
-    post?.likes?.some(
-      (userId) => userId?.toString() === user?._id?.toString(),
-    ) || false,
-  );
+  const { isFollowing: isFollowingUser, isFollowPending, toggleFollow } =
+    useFollow();
+  const isFollowingAuthor = isFollowingUser(author);
 
-  const [isBookmarked, setIsBookmarked] = useState(
-    post?.bookmarks?.some(
-      (userId) => userId?.toString() === user?._id?.toString(),
-    ) || false,
-  );
+  const {
+    getPostState,
+    toggleLike,
+    isLikePending,
+    setCommentCount,
+    deletePost,
+  } = usePosts();
+  const { isLiked, likeCount, commentCount } = getPostState(post);
 
-  const [likeCount, setLikeCount] = useState(post?.likes?.length || 0);
-
-  const [likeLoading, setLikeLoading] = useState(false);
-  const [bookmarkLoading, setBookmarkLoading] = useState(false);
-
-  const [commentCount, setCommentCount] = useState(post?.comments?.length || 0);
+  const { isBookmarked, toggle: toggleBookmarked } = useBookmark(post?._id);
 
   const [shareOpen, setShareOpen] = useState(false);
   const [moreOpen, setMoreOpen] = useState(false);
@@ -62,92 +53,15 @@ const PostCard = ({ post }) => {
 
   const [expandedCaption, setExpandedCaption] = useState(false);
 
-  // Keep local state in sync when post/user changes
-  const currentUserId = String(user?._id ?? "");
-
   const postUrl = post?._id ? `${window.location.origin}/post/${post._id}` : "";
-
-  const postIsLiked = Boolean(
-    post?.likes?.some((item) => String(item?._id ?? item) === currentUserId),
-  );
-
-  const postIsBookmarked = Boolean(
-    post?.bookmarks?.some(
-      (item) => String(item?._id ?? item) === currentUserId,
-    ),
-  );
-
-  const postLikeCount = post?.likes?.length ?? 0;
-  const postCommentCount = post?.comments?.length ?? 0;
-
-  useEffect(() => {
-    setIsLiked(postIsLiked);
-    setIsBookmarked(postIsBookmarked);
-    setLikeCount(postLikeCount);
-    setCommentCount(postCommentCount);
-  }, [
-    post?._id,
-    currentUserId,
-    postIsLiked,
-    postIsBookmarked,
-    postLikeCount,
-    postCommentCount,
-  ]);
 
   // ================= LIKE =================
 
   const handleLike = async (event) => {
     event.stopPropagation();
 
-    if (likeLoading || !post?._id) return;
-
-    const action = isLiked ? "dislike" : "like";
-
-    console.log("[LIKE UI] Sending request", {
-      postId: post._id,
-      action,
-      isLikedBeforeRequest: isLiked,
-    });
-
-    try {
-      setLikeLoading(true);
-
-      const response =
-        action === "dislike"
-          ? await dislikePost(post._id)
-          : await likePost(post._id);
-
-      console.log("[LIKE UI] API response", {
-        action,
-        success: response?.success,
-        isLiked: response?.isLiked,
-        likeCount: response?.likeCount,
-      });
-
-      if (!response?.success) {
-        throw new Error(response?.message || "Failed to update like");
-      }
-
-      setIsLiked(response.isLiked);
-      setLikeCount(response.likeCount);
-
-      toast.success(response.message);
-    } catch (error) {
-      console.error("[LIKE UI] Request failed", {
-        action,
-        message: error.message,
-        status: error.response?.status,
-        response: error.response?.data,
-      });
-
-      toast.error(
-        error.response?.data?.message ||
-          error.message ||
-          "Failed to update like",
-      );
-    } finally {
-      setLikeLoading(false);
-    }
+    const response = await toggleLike(post);
+    if (response?.message) toast.success(response.message);
   };
 
   // ================= COMMENT DIALOG =================
@@ -155,10 +69,6 @@ const PostCard = ({ post }) => {
   const handleCommentClick = (event) => {
     event.stopPropagation();
     setOpenComment(true);
-  };
-
-  const handleCommentAdded = () => {
-    setCommentCount((previousCount) => previousCount + 1);
   };
 
   // const handleShare = async (event) => {
@@ -208,35 +118,9 @@ const PostCard = ({ post }) => {
     setShareOpen(true);
   };
 
-  const handleBookmark = async (event) => {
+  const handleBookmark = (event) => {
     event.stopPropagation();
-
-    if (bookmarkLoading || !post?._id) return;
-
-    try {
-      setBookmarkLoading(true);
-
-      const response = await toggleBookmark(post._id);
-
-      if (!response?.success) {
-        throw new Error(response?.message || "Failed to update like");
-      }
-
-      console.log("Bookmark Response", response);
-      toast.success(response.message);
-
-      setIsBookmarked(response.isBookmarked);
-    } catch (error) {
-      console.error("Bookmark error:", error);
-
-      toast.error(
-        error.response?.data?.message ||
-          error.message ||
-          "Failed to update like",
-      );
-    } finally {
-      setBookmarkLoading(false);
-    }
+    toggleBookmarked();
   };
 
   // ================= AUTHOR =================
@@ -282,7 +166,7 @@ const PostCard = ({ post }) => {
 
       setQuickComment("");
 
-      setCommentCount((previousCount) => previousCount + 1);
+      setCommentCount(post._id, response.commentCount);
 
       toast.success("Comment added");
     } catch (error) {
@@ -300,7 +184,7 @@ const PostCard = ({ post }) => {
 
   return (
     <>
-      <article className="border-b border-[#E4E1DB] bg-white px-4 py-5 transition hover:bg-[#FCFBF9]">
+      <article className="overflow-hidden rounded-xl border border-[#E4E1DB] bg-white p-4 transition hover:bg-[#FCFBF9]">
         {/* ================= AUTHOR ================= */}
 
         <div className="mb-4 flex items-center justify-between">
@@ -335,17 +219,11 @@ const PostCard = ({ post }) => {
           {/* ================= MORE ================= */}
 
           <Dialog open={moreOpen} onOpenChange={setMoreOpen}>
-            <DialogTrigger asChild>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  setMoreOpen(true);
-                }}
-                className="cursor-pointer text-[#686A72] hover:text-[#1B1C20] dark:text-neutral-400 dark:hover:text-white"
-              >
-                <MoreHorizontal size={21} />
-              </button>
+            <DialogTrigger
+              aria-label="More options"
+              className="cursor-pointer text-[#686A72] hover:text-[#1B1C20] dark:text-neutral-400 dark:hover:text-white"
+            >
+              <MoreHorizontal size={21} />
             </DialogTrigger>
 
             <DialogContent
@@ -392,31 +270,25 @@ const PostCard = ({ post }) => {
               {user?._id?.toString() !== author?._id?.toString() && (
                 <button
                   type="button"
-                  onClick={async () => {
+                  disabled={isFollowPending(author)}
+                  onClick={() => {
                     setMoreOpen(false);
-                    if (author?._id) {
-                      await followOrUnfollow(author._id);
-                      toast.success("Follow status updated");
-                    }
+                    toggleFollow(author);
                   }}
-                  className="w-full border-b border-[#E4E1DB] py-3.5 font-bold text-red-500 transition hover:bg-black/5 dark:border-[#262626] dark:hover:bg-white/5"
+                  className={`w-full border-b border-[#E4E1DB] py-3.5 font-bold transition hover:bg-black/5 disabled:opacity-50 dark:border-[#262626] dark:hover:bg-white/5 ${
+                    isFollowingAuthor ? "text-red-500" : "text-[#FF4D00]"
+                  }`}
                 >
-                  Unfollow
+                  {isFollowingAuthor ? "Unfollow" : "Follow"}
                 </button>
               )}
 
               {user?._id?.toString() === author?._id?.toString() && (
                 <button
                   type="button"
-                  onClick={async () => {
+                  onClick={() => {
                     setMoreOpen(false);
-                    try {
-                      await deletePost(post._id);
-                      toast.success("Post deleted");
-                      window.location.reload();
-                    } catch (err) {
-                      toast.error("Failed to delete post");
-                    }
+                    deletePost(post._id);
                   }}
                   className="w-full border-b border-[#E4E1DB] py-3.5 font-bold text-red-500 transition hover:bg-black/5 dark:border-[#262626] dark:hover:bg-white/5"
                 >
@@ -439,13 +311,14 @@ const PostCard = ({ post }) => {
 
         {post?.image?.url && (
           <div
-            className="mb-4 overflow-hidden rounded-xl bg-[#F7F6F3] dark:bg-black/30"
+            className="mb-4 overflow-hidden rounded-lg bg-[#F7F6F3] dark:bg-black/30"
           >
             {post.mediaType === "video" || post.image.url.match(/\.(mp4|mov|webm|m4v)($|\?)/i) ? (
               <video
                 src={post.image.url}
                 controls
                 playsInline
+                preload="metadata"
                 className="max-h-[650px] w-full object-contain bg-black"
               />
             ) : (
@@ -453,7 +326,7 @@ const PostCard = ({ post }) => {
                 <img
                   src={post.image.url}
                   alt={post.caption || `Post by @${author?.username}`}
-                  className="max-h-[650px] w-full object-cover"
+                  className="max-h-[650px] w-full object-contain"
                 />
               </div>
             )}
@@ -489,7 +362,7 @@ const PostCard = ({ post }) => {
 
             <button
               type="button"
-              disabled={likeLoading}
+              disabled={isLikePending(post)}
               onClick={handleLike}
               className="flex h-10  cursor-pointer items-center gap-1 rounded-full px-3 transition hover:bg-[#F7F6F3]"
             >
@@ -583,13 +456,6 @@ const PostCard = ({ post }) => {
         openComment={openComment}
         setOpenComment={setOpenComment}
         post={post}
-        isLiked={isLiked}
-        likeCount={likeCount}
-        onLikeChange={(newIsLiked, newLikeCount) => {
-          setIsLiked(newIsLiked);
-          setLikeCount(newLikeCount);
-        }}
-        onCommentAdded={handleCommentAdded}
       />
 
       <SharePostDialog

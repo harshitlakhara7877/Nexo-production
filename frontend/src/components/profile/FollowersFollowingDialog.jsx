@@ -1,77 +1,121 @@
-import { useState, useEffect, useMemo } from "react";
+import { useCallback, useState, useEffect, useMemo } from "react";
 import { X, Search, Loader2 } from "lucide-react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import {
   getUserFollowers,
   getUserFollowing,
-  followOrUnfollow,
   removeFollower,
 } from "@/services/userService";
 import { useAuth } from "@/context/AuthContext";
+import { useFollow } from "@/context/FollowContext";
+import { useReconnect, useSocketEvent } from "@/hooks/useSocketEvent";
 
-export default function FollowersFollowingDialog({
-  isOpen,
+const getId = (value) => String(value?._id ?? value?.id ?? value ?? "");
+
+/*
+ * Starts fresh each time it opens, so it always shows the tab that was
+ * clicked, never the tab, people or search left over from last time.
+ */
+export default function FollowersFollowingDialog({ isOpen, ...props }) {
+  if (!isOpen) return null;
+
+  return <FollowersFollowingContent {...props} />;
+}
+
+function FollowersFollowingContent({
   onClose,
   userId,
   initialTab = "followers", // "followers" | "following"
   isOwnProfile = false,
-  onStatsChange,
 }) {
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
+  const {
+    isFollowing: isFollowingUser,
+    isFollowPending,
+    toggleFollow,
+    syncFollower,
+  } = useFollow();
   const [activeTab, setActiveTab] = useState(initialTab);
   const [searchQuery, setSearchQuery] = useState("");
-  const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  // Remembers which tab the people belong to, so one tab's list can never be
+  // shown under the other.
+  const [loaded, setLoaded] = useState({ tab: null, users: [] });
+  const loading = loaded.tab !== activeTab;
   const [actionLoadingId, setActionLoadingId] = useState(null);
 
   const currentUserId = String(currentUser?._id || currentUser?.id || "");
 
-  useEffect(() => {
-    setActiveTab(initialTab);
-  }, [initialTab]);
+  const loadUsers = useCallback(
+    async (isCancelled = () => false) => {
+      let users = [];
 
-  useEffect(() => {
-    if (!isOpen || !userId) return;
-
-    let cancelled = false;
-
-    const loadUsers = async () => {
       try {
-        setLoading(true);
         const fetcher =
           activeTab === "followers" ? getUserFollowers : getUserFollowing;
         const res = await fetcher(userId);
 
-        if (cancelled) return;
-
-        if (res?.success && Array.isArray(res.users)) {
-          setUsers(res.users);
-        } else {
-          setUsers([]);
-        }
+        if (res?.success && Array.isArray(res.users)) users = res.users;
       } catch (err) {
-        if (!cancelled) {
-          console.error("Failed to load user list:", err);
-          toast.error(
-            err.response?.data?.message || `Unable to load ${activeTab}`
-          );
-          setUsers([]);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      }
-    };
+        if (isCancelled()) return;
 
-    loadUsers();
+        console.error("Failed to load user list:", err);
+        toast.error(
+          err.response?.data?.message || `Unable to load ${activeTab}`
+        );
+      }
+
+      if (!isCancelled()) setLoaded({ tab: activeTab, users });
+    },
+    [activeTab, userId],
+  );
+
+  useEffect(() => {
+    if (!userId) return;
+
+    let cancelled = false;
+
+    loadUsers(() => cancelled);
 
     return () => {
       cancelled = true;
     };
-  }, [isOpen, userId, activeTab]);
+  }, [loadUsers, userId]);
+
+  useReconnect(() => loadUsers());
+
+  // Someone joined or left the list on screen.
+  useSocketEvent("follow:updated", ({ followerId, followingId, isFollowing }) => {
+    const [owner, person] =
+      activeTab === "followers"
+        ? [followingId, followerId]
+        : [followerId, followingId];
+
+    if (owner !== String(userId)) return;
+
+    if (isFollowing) {
+      loadUsers();
+    } else {
+      setLoaded((previous) => ({
+        ...previous,
+        users: previous.users.filter((u) => getId(u) !== person),
+      }));
+    }
+  });
+
+  // Your own lists follow your session, so a change shows before the server
+  // answers and comes back if it fails.
+  const users = useMemo(() => {
+    if (!isOwnProfile) return loaded.users;
+
+    if (activeTab === "following") {
+      return loaded.users.filter((u) => isFollowingUser(u));
+    }
+
+    const followerIds = new Set((currentUser?.followers || []).map(getId));
+    return loaded.users.filter((u) => followerIds.has(getId(u)));
+  }, [isOwnProfile, activeTab, loaded.users, isFollowingUser, currentUser?.followers]);
 
   // Filtered users by search
   const filteredUsers = useMemo(() => {
@@ -84,45 +128,6 @@ export default function FollowersFollowingDialog({
     );
   }, [users, searchQuery]);
 
-  // Follow/unfollow toggle
-  const handleFollowToggle = async (targetUser) => {
-    const targetId = String(targetUser._id || targetUser.id);
-    if (!targetId || actionLoadingId) return;
-
-    try {
-      setActionLoadingId(targetId);
-      const res = await followOrUnfollow(targetId);
-
-      if (res?.success) {
-        // Update user's follow state in list
-        setUsers((prev) =>
-          prev.map((u) => {
-            if (String(u._id || u.id) === targetId) {
-              const followers = u.followers || [];
-              const alreadyInList = followers.some(
-                (f) => String(f._id || f) === currentUserId
-              );
-              return {
-                ...u,
-                isFollowing: res.isFollowing,
-                followers: res.isFollowing
-                  ? [...followers, currentUserId]
-                  : followers.filter((f) => String(f._id || f) !== currentUserId),
-              };
-            }
-            return u;
-          })
-        );
-
-        if (onStatsChange) onStatsChange();
-      }
-    } catch (err) {
-      toast.error(err.response?.data?.message || "Failed to update follow status");
-    } finally {
-      setActionLoadingId(null);
-    }
-  };
-
   // Remove follower (for own profile)
   const handleRemoveFollower = async (targetUser) => {
     const targetId = String(targetUser._id || targetUser.id);
@@ -133,9 +138,8 @@ export default function FollowersFollowingDialog({
       const res = await removeFollower(targetId);
 
       if (res?.success) {
-        setUsers((prev) => prev.filter((u) => String(u._id || u.id) !== targetId));
+        syncFollower(targetId, false);
         toast.success(`Removed @${targetUser.username} from followers`);
-        if (onStatsChange) onStatsChange();
       }
     } catch (err) {
       toast.error(err.response?.data?.message || "Failed to remove follower");
@@ -150,8 +154,6 @@ export default function FollowersFollowingDialog({
       navigate(`/profile/${username}`);
     }
   };
-
-  if (!isOpen) return null;
 
   return (
     <div
@@ -170,6 +172,7 @@ export default function FollowersFollowingDialog({
           <button
             type="button"
             onClick={onClose}
+            aria-label="Close"
             className="absolute right-3.5 top-3.5 rounded-full p-1 text-[#686A72] transition hover:bg-[#F7F6F3] hover:text-[#1B1C20] dark:text-neutral-400 dark:hover:bg-[#202020] dark:hover:text-white"
           >
             <X size={20} />
@@ -180,6 +183,7 @@ export default function FollowersFollowingDialog({
         <div className="grid grid-cols-2 border-b border-[#E4E1DB] text-center text-sm font-medium dark:border-[#262626]">
           <button
             type="button"
+            aria-pressed={activeTab === "followers"}
             onClick={() => setActiveTab("followers")}
             className={`py-2.5 transition ${
               activeTab === "followers"
@@ -191,6 +195,7 @@ export default function FollowersFollowingDialog({
           </button>
           <button
             type="button"
+            aria-pressed={activeTab === "following"}
             onClick={() => setActiveTab("following")}
             className={`py-2.5 transition ${
               activeTab === "following"
@@ -246,15 +251,9 @@ export default function FollowersFollowingDialog({
                 const targetId = String(u._id || u.id);
                 const isTargetCurrentUser = targetId === currentUserId;
 
-                // Determine whether current user is following this user
-                const isUserFollowing =
-                  u.isFollowing !== undefined
-                    ? u.isFollowing
-                    : (u.followers || []).some(
-                        (f) => String(f._id || f) === currentUserId
-                      );
-
-                const isCurrentActionLoading = actionLoadingId === targetId;
+                const isUserFollowing = isFollowingUser(u);
+                const isCurrentActionLoading =
+                  actionLoadingId === targetId || isFollowPending(u);
 
                 return (
                   <div
@@ -312,7 +311,7 @@ export default function FollowersFollowingDialog({
                           <button
                             type="button"
                             disabled={isCurrentActionLoading}
-                            onClick={() => handleFollowToggle(u)}
+                            onClick={() => toggleFollow(u)}
                             className={`rounded-xl px-3.5 py-1.5 text-xs font-semibold transition disabled:opacity-50 ${
                               isUserFollowing
                                 ? "border border-[#E4E1DB] bg-[#F7F6F3] text-[#1B1C20] hover:bg-[#EEECE8] dark:border-[#333333] dark:bg-[#202020] dark:text-white dark:hover:bg-[#2A2A2A]"

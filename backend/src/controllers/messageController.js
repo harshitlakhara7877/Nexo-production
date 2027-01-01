@@ -4,6 +4,7 @@ import Conversation from "../models/Conversation.js";
 import Message from "../models/Message.js";
 import User from "../models/User.js";
 import UserReport from "../models/UserReport.js";
+import { describeUploadError } from "../utils/uploadError.js";
 import { deleteAudioFromCloudinary, deleteFromCloudinary, uploadAudioToCloudinary, uploadToCloudinary } from "../utils/cloudinaryUpload.js";
 import { createNotification } from "../utils/createNotification.js";
 
@@ -635,6 +636,15 @@ export const sendMessage = async (req, res) => {
           }
         );
       }
+    }
+
+    const uploadError = describeUploadError(error);
+
+    if (uploadError) {
+      return res.status(uploadError.status).json({
+        success: false,
+        message: uploadError.message,
+      });
     }
 
     return res.status(500).json({

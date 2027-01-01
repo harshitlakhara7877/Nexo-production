@@ -6,12 +6,11 @@ import { useAuth } from "@/context/AuthContext";
 import {
   addComment,
   getComments,
-  likePost,
-  dislikePost,
-  toggleBookmark,
-  deletePost,
 } from "@/services/postService";
-import { followOrUnfollow } from "@/services/userService";
+import { useFollow } from "@/context/FollowContext";
+import { usePosts } from "@/context/PostContext";
+import { useReconnect, useSocketEvent } from "@/hooks/useSocketEvent";
+import { useBookmark } from "@/hooks/useBookmark";
 import { toast } from "sonner";
 import { Button } from "../ui/button";
 import { useNavigate } from "react-router-dom";
@@ -21,12 +20,10 @@ const CommentDialog = ({
   openComment,
   setOpenComment,
   post,
-  isLiked,
-  likeCount,
-  onLikeChange,
-  onCommentAdded,
 }) => {
-  const { user, setUser } = useAuth();
+  const { user } = useAuth();
+  const { isFollowing: isFollowingUser, isFollowPending, toggleFollow } =
+    useFollow();
   const navigate = useNavigate();
   const author = post?.author;
   const authorId = String(author?._id || author || "");
@@ -36,13 +33,25 @@ const CommentDialog = ({
   const [commentLoading, setCommentLoading] = useState(false);
   const [commentsLoading, setCommentsLoading] = useState(false);
   const [commentText, setCommentText] = useState("");
-  const [likeLoading, setLikeLoading] = useState(false);
 
-  const [isBookmarked, setIsBookmarked] = useState(false);
-  const [bookmarkLoading, setBookmarkLoading] = useState(false);
+  const {
+    getPostState,
+    toggleLike,
+    isLikePending,
+    setCommentCount,
+    deletePost,
+    isPostDeleted,
+  } = usePosts();
+  const { isLiked, likeCount } = getPostState(post);
 
-  const [isFollowing, setIsFollowing] = useState(false);
-  const [followLoading, setFollowLoading] = useState(false);
+  const {
+    isBookmarked,
+    loading: bookmarkLoading,
+    toggle: toggleBookmarked,
+  } = useBookmark(post?._id);
+
+  const isFollowing = isFollowingUser(authorId);
+  const followLoading = isFollowPending(authorId);
   const [moreDialogOpen, setMoreDialogOpen] = useState(false);
 
   const [expandedComments, setExpandedComments] = useState({});
@@ -55,106 +64,54 @@ const CommentDialog = ({
   const [isPlaying, setIsPlaying] = useState(true);
   const [playPauseIndicator, setPlayPauseIndicator] = useState(null);
 
-  // Initialize bookmark status
-  useEffect(() => {
-    if (!post) return;
-    if (typeof post.isBookmarked === "boolean") {
-      setIsBookmarked(post.isBookmarked);
-    } else if (user?.bookmarks) {
-      const bookmarked = user.bookmarks.some(
-        (b) => String(typeof b === "object" ? b?._id : b) === String(post._id)
-      );
-      setIsBookmarked(bookmarked);
-    }
-  }, [post, user]);
-
-  // Initialize follow status
-  useEffect(() => {
-    if (!authorId || !user) return;
-    const followingList = user.following || [];
-    const following = followingList.some(
-      (f) => String(typeof f === "object" ? f?._id : f) === authorId
-    );
-    setIsFollowing(following);
-  }, [authorId, user]);
-
-  const handleBookmark = async (e) => {
-    if (e) e.stopPropagation();
-    if (!post?._id || bookmarkLoading) return;
-    const prev = isBookmarked;
-    setIsBookmarked(!prev);
-    try {
-      setBookmarkLoading(true);
-      const res = await toggleBookmark(post._id);
-      if (res?.success) {
-        setIsBookmarked(Boolean(res.isBookmarked));
-        toast.success(
-          res.isBookmarked
-            ? "Post saved to bookmarks"
-            : "Removed from bookmarks"
-        );
-      }
-    } catch (err) {
-      setIsBookmarked(prev);
-      toast.error(err.response?.data?.message || "Failed to update bookmark");
-    } finally {
-      setBookmarkLoading(false);
-    }
+  const handleBookmark = (e) => {
+    e?.stopPropagation();
+    toggleBookmarked();
   };
 
   const handleFollowToggle = async () => {
-    if (!authorId || followLoading || isOwnPost) return;
-    try {
-      setFollowLoading(true);
-      const res = await followOrUnfollow(authorId);
-      if (res?.success) {
-        const nextState = !isFollowing;
-        setIsFollowing(nextState);
-        toast.success(
-          nextState
-            ? `Following @${author?.username || "user"}`
-            : `Unfollowed @${author?.username || "user"}`
-        );
-        if (setUser) {
-          setUser((prev) => {
-            if (!prev) return prev;
-            const cur = prev.following || [];
-            const updated = nextState
-              ? [...cur, authorId]
-              : cur.filter(
-                  (id) =>
-                    String(typeof id === "object" ? id?._id : id) !== authorId
-                );
-            return { ...prev, following: updated };
-          });
-        }
-        setMoreDialogOpen(false);
-      }
-    } catch (err) {
-      toast.error(
-        err.response?.data?.message || "Failed to update follow status"
-      );
-    } finally {
-      setFollowLoading(false);
-    }
+    if (isOwnPost) return;
+    const result = await toggleFollow(authorId);
+    if (result !== null) setMoreDialogOpen(false);
   };
 
   const handleDeletePost = async () => {
     if (!post?._id || !isOwnPost) return;
-    try {
-      await deletePost(post._id);
-      toast.success("Post deleted");
+    if (await deletePost(post._id)) {
       setMoreDialogOpen(false);
       setOpenComment(false);
-      window.location.reload();
-    } catch (err) {
-      toast.error("Failed to delete post");
     }
   };
+
+  // The author may delete the post while someone else has it open.
+  const isDeleted = isPostDeleted(post);
+
+  useEffect(() => {
+    if (openComment && isDeleted) setOpenComment(false);
+  }, [openComment, isDeleted, setOpenComment]);
+
   // ================= FETCH COMMENTS =================
+
+  const [commentsVersion, setCommentsVersion] = useState(0);
+
+  useReconnect(() => setCommentsVersion((version) => version + 1));
+
+  // Our own comment arrives twice, as a response and as an event.
+  const addToList = (comment) =>
+    setComments((previous) =>
+      previous.some((item) => item._id === comment._id)
+        ? previous
+        : [comment, ...previous],
+    );
+
+  useSocketEvent("comment:created", ({ postId, comment }) => {
+    if (openComment && postId === post?._id) addToList(comment);
+  });
 
   useEffect(() => {
     if (!openComment || !post?._id) return;
+
+    let cancelled = false;
 
     const fetchComments = async () => {
       try {
@@ -166,8 +123,15 @@ const CommentDialog = ({
           throw new Error(response?.message || "Failed to fetch comments");
         }
 
-        setComments(response.comments || []);
+        if (cancelled) return;
+
+        const list = response.comments || [];
+
+        setComments(list);
+        setCommentCount(post._id, list.length);
       } catch (error) {
+        if (cancelled) return;
+
         console.error("Get comments error:", error);
 
         toast.error(
@@ -176,12 +140,16 @@ const CommentDialog = ({
             "Failed to load comments",
         );
       } finally {
-        setCommentsLoading(false);
+        if (!cancelled) setCommentsLoading(false);
       }
     };
 
     fetchComments();
-  }, [openComment, post?._id]);
+
+    return () => {
+      cancelled = true;
+    };
+  }, [openComment, post?._id, commentsVersion, setCommentCount]);
 
   const handleProfileClick = (event, username) => {
     event.stopPropagation();
@@ -191,35 +159,6 @@ const CommentDialog = ({
     navigate(`/profile/${username}`);
   };
 
-  // ================= LIKE =================
-
-  const handleLike = async () => {
-    if (likeLoading || !post?._id) return;
-
-    try {
-      setLikeLoading(true);
-
-      const response = isLiked
-        ? await dislikePost(post._id)
-        : await likePost(post._id);
-
-      if (!response?.success) {
-        throw new Error(response?.message || "Failed to update like");
-      }
-
-      onLikeChange?.(response.isLiked, response.likeCount);
-    } catch (error) {
-      console.error("Comment dialog like error:", error);
-
-      toast.error(
-        error.response?.data?.message ||
-          error.message ||
-          "Failed to update like",
-      );
-    } finally {
-      setLikeLoading(false);
-    }
-  };
   // ================= ADD COMMENT =================
 
   const handleAddComment = async () => {
@@ -243,15 +182,10 @@ const CommentDialog = ({
         throw new Error(response?.message || "Failed to add comment");
       }
 
-      // Add the new comment immediately
-      setComments((previousComments) => [
-        response.comment,
-        ...previousComments,
-      ]);
+      addToList(response.comment);
+      setCommentCount(post._id, response.commentCount);
 
       setCommentText("");
-
-      onCommentAdded?.();
 
       toast.success("Comment added");
     } catch (error) {
@@ -395,7 +329,7 @@ const CommentDialog = ({
                 <img
                   src={post.image.url}
                   alt={post?.caption || "Post image"}
-                  className="h-full w-full object-cover"
+                  className="h-full w-full object-contain"
                 />
               )
             )}
@@ -434,17 +368,14 @@ const CommentDialog = ({
               {/* ================= MORE ================= */}
 
               <Dialog open={moreDialogOpen} onOpenChange={setMoreDialogOpen}>
-                <DialogTrigger asChild>
-                  <button
-                    type="button"
-                    aria-label="More options"
-                    className="p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
-                  >
-                    <MoreHorizontal
-                      size={21}
-                      className="text-[#1B1C20] dark:text-white"
-                    />
-                  </button>
+                <DialogTrigger
+                  aria-label="More options"
+                  className="p-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10"
+                >
+                  <MoreHorizontal
+                    size={21}
+                    className="text-[#1B1C20] dark:text-white"
+                  />
                 </DialogTrigger>
 
                 <DialogContent
@@ -622,8 +553,8 @@ const CommentDialog = ({
               <div className="flex items-center gap-6">
                 <button
                   type="button"
-                  disabled={likeLoading}
-                  onClick={handleLike}
+                  disabled={isLikePending(post)}
+                  onClick={() => toggleLike(post)}
                   className="flex items-center gap-1 text-[#1B1C20] dark:text-white"
                 >
                   <Heart

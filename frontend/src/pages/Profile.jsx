@@ -1,8 +1,10 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { useAuth } from "../context/AuthContext";
+import { usePosts } from "../context/PostContext";
+import { useReconnect, useSocketEvent } from "../hooks/useSocketEvent";
 import { getCurrentUser } from "../services/userService";
 import {
   getUserPosts,
@@ -15,6 +17,7 @@ import FollowersFollowingDialog from "../components/profile/FollowersFollowingDi
 
 const Profile = () => {
   const { user, setUser } = useAuth();
+  const { syncPosts, isPostDeleted } = usePosts();
   const navigate = useNavigate();
 
   const [profile, setProfile] = useState(user);
@@ -25,12 +28,10 @@ const Profile = () => {
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogTab, setDialogTab] = useState("followers");
 
-  useEffect(() => {
-    let cancelled = false;
-
-    const loadProfile = async () => {
+  const loadProfile = useCallback(
+    async ({ quiet = false, isCancelled = () => false } = {}) => {
       try {
-        setLoading(true);
+        if (!quiet) setLoading(true);
 
         const [
           profileResponse,
@@ -61,7 +62,7 @@ const Profile = () => {
           );
         }
 
-        if (cancelled) return;
+        if (isCancelled()) return;
 
         const currentProfile = {
           ...profileResponse.user,
@@ -72,10 +73,16 @@ const Profile = () => {
         setUser(currentProfile);
         setPosts(postsResponse.posts || []);
         setLikedPosts(likedPostsResponse.posts || []);
+        syncPosts([
+          ...(postsResponse.posts || []),
+          ...(likedPostsResponse.posts || []),
+        ]);
       } catch (error) {
-        if (cancelled) return;
+        if (isCancelled()) return;
 
         console.error("Load profile error:", error);
+
+        if (quiet) return;
 
         toast.error(
           error.response?.data?.message ||
@@ -83,18 +90,36 @@ const Profile = () => {
             "Failed to load profile."
         );
       } finally {
-        if (!cancelled) {
+        if (!isCancelled()) {
           setLoading(false);
         }
       }
-    };
+    },
+    [setUser, syncPosts],
+  );
 
-    loadProfile();
+  useEffect(() => {
+    let cancelled = false;
+
+    loadProfile({ isCancelled: () => cancelled });
 
     return () => {
       cancelled = true;
     };
-  }, [setUser]);
+  }, [loadProfile]);
+
+  // Shared from another tab or device while this page is open.
+  useSocketEvent("post:created", ({ post }) => {
+    if (String(post.author?._id) !== String(user?._id)) return;
+
+    setPosts((previous) =>
+      previous.some((item) => item._id === post._id)
+        ? previous
+        : [post, ...previous],
+    );
+  });
+
+  useReconnect(() => loadProfile({ quiet: true }));
 
   if (loading) {
     return (
@@ -151,7 +176,13 @@ const Profile = () => {
 
         {/* Profile header */}
         <ProfileHeader
-          user={profile}
+          user={{
+            ...profile,
+            // Kept live by FollowContext.
+            followers: user?.followers ?? profile.followers,
+            following: user?.following ?? profile.following,
+            posts: posts.filter((post) => !isPostDeleted(post)),
+          }}
           onSettings={() => navigate("/settings")}
           onFollowersClick={() => {
             setDialogTab("followers");
@@ -177,19 +208,6 @@ const Profile = () => {
           userId={profile?._id}
           initialTab={dialogTab}
           isOwnProfile={true}
-          onStatsChange={async () => {
-            const profileResponse = await getCurrentUser();
-            if (profileResponse?.success && profileResponse.user) {
-              setProfile((prev) => ({
-                ...prev,
-                ...profileResponse.user,
-              }));
-              setUser((prev) => ({
-                ...prev,
-                ...profileResponse.user,
-              }));
-            }
-          }}
         />
       </div>
     </main>

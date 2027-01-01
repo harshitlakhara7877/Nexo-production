@@ -4,18 +4,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 
 import { createPost } from "@/services/postService";
-
-const MAX_FILE_SIZE = 50 * 1024 * 1024;
-
-const allowedTypes = [
-  "image/jpeg",
-  "image/png",
-  "image/jpg",
-  "image/webp",
-  "video/mp4",
-  "video/quicktime",
-  "video/webm",
-];
+import { getMediaFileError, MEDIA_ACCEPT } from "@/lib/media";
 
 export default function CreatePost() {
   const navigate = useNavigate();
@@ -32,13 +21,12 @@ export default function CreatePost() {
 
     if (!file) return;
 
-    if (!allowedTypes.includes(file.type)) {
-      toast.error("Only images (JPG, PNG, WebP) and videos (MP4, WebM) are allowed");
-      return;
-    }
+    const fileError = getMediaFileError(file);
 
-    if (file.size > MAX_FILE_SIZE) {
-      toast.error("File must be smaller than 50MB");
+    if (fileError) {
+      toast.error(fileError);
+      // Without this, choosing the same file again does nothing.
+      event.target.value = "";
       return;
     }
 
@@ -67,7 +55,7 @@ export default function CreatePost() {
     event.preventDefault();
 
     if (!image) {
-      toast.error("Please select an image");
+      toast.error("Please select a photo or video");
       return;
     }
 
@@ -107,7 +95,7 @@ export default function CreatePost() {
   };
 
   return (
-    <div className="min-h-screen mr-50 bg-[#F7F6F3] dark:bg-black px-6 py-8">
+    <div className="min-h-screen bg-[#F7F6F3] dark:bg-black px-6 py-8">
       <div className="mx-auto max-w-5xl">
         {/* Header */}
         <div className="mb-6 flex items-center gap-4">
@@ -153,7 +141,7 @@ export default function CreatePost() {
                   </p>
 
                   <p className="mt-1 text-sm text-[#9A9CA3] dark:text-neutral-500">
-                    JPG, PNG, WebP or MP4
+                    JPG, PNG, WebP, MP4, MOV or WebM
                   </p>
 
                   <p className="mt-1 text-xs text-[#9A9CA3] dark:text-neutral-500">
@@ -190,7 +178,7 @@ export default function CreatePost() {
               <input
                 ref={fileInputRef}
                 type="file"
-                accept="image/jpeg,image/png,image/jpg,image/webp,video/mp4,video/quicktime,video/webm"
+                accept={MEDIA_ACCEPT}
                 onChange={handleImageChange}
                 className="hidden"
               />
@@ -230,7 +218,7 @@ export default function CreatePost() {
                 </p>
 
                 <ul className="mt-2 space-y-1 text-xs text-[#686A72] dark:text-neutral-400">
-                  <li>• Use a clear image</li>
+                  <li>• Use a clear photo or video</li>
                   <li>• Keep your caption within 600 characters</li>
                   <li>• Be respectful to the Nexo community</li>
                 </ul>

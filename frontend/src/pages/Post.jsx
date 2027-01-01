@@ -3,6 +3,7 @@ import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
+import { usePosts } from "@/context/PostContext";
 import api from "@/services/api";
 import PostCard from "@/components/post/PostCard";
 
@@ -12,6 +13,8 @@ export default function Post() {
 
   const [post, setPost] = useState(null);
   const [loading, setLoading] = useState(true);
+  const { syncPosts, isPostDeleted } = usePosts();
+  const isDeleted = isPostDeleted(post);
 
   useEffect(() => {
     const fetchPost = async () => {
@@ -25,6 +28,7 @@ export default function Post() {
         }
 
         setPost(response.data.post);
+        syncPosts([response.data.post]);
       } catch (error) {
         console.error("Fetch post error:", error);
 
@@ -40,7 +44,12 @@ export default function Post() {
     };
 
     fetchPost();
-  }, [id, navigate]);
+  }, [id, navigate, syncPosts]);
+
+  // Deleted here or by its author elsewhere: there is nothing left to show.
+  useEffect(() => {
+    if (isDeleted) navigate("/home", { replace: true });
+  }, [isDeleted, navigate]);
 
   if (loading) {
     return (

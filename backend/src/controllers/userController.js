@@ -3,6 +3,10 @@ import cloudinary from "../config/cloudinary.js";
 import User from "../models/User.js";
 import { deleteFromCloudinary, uploadToCloudinary } from "../utils/cloudinaryUpload.js";
 import { createNotification } from "../utils/createNotification.js";
+import { describeUploadError } from "../utils/uploadError.js";
+import { emitFollowUpdate } from "../utils/realtime.js";
+
+const MAX_BIO_LENGTH = 150;
 
 export const getUserProfile = async (req, res) => {
   try {
@@ -31,13 +35,27 @@ export const getUserProfile = async (req, res) => {
 
 export const editProfile = async (req, res) => {
   try {
-    const { name, bio } = req.body;
+    const { name, bio, storyArchiveEnabled } = req.body ?? {};
 
     const user = await User.findById(req.id);
 
     if (!user) {
       return res.status(404).json({
         message: "User not found",
+        success: false,
+      });
+    }
+
+    if (typeof bio === "string" && bio.trim().length > MAX_BIO_LENGTH) {
+      return res.status(400).json({
+        message: `Bio must be ${MAX_BIO_LENGTH} characters or less`,
+        success: false,
+      });
+    }
+
+    if (req.file && !req.file.mimetype.startsWith("image/")) {
+      return res.status(400).json({
+        message: "Profile picture must be an image",
         success: false,
       });
     }
@@ -50,6 +68,10 @@ export const editProfile = async (req, res) => {
     // Update bio
     if (bio !== undefined) {
       user.bio = bio.trim();
+    }
+
+    if (typeof storyArchiveEnabled === "boolean") {
+      user.storyArchiveEnabled = storyArchiveEnabled;
     }
 
     // Handle profile picture
@@ -108,6 +130,15 @@ export const editProfile = async (req, res) => {
   } catch (error) {
     console.error("Edit profile error:", error);
 
+    const uploadError = describeUploadError(error);
+
+    if (uploadError) {
+      return res.status(uploadError.status).json({
+        success: false,
+        message: uploadError.message,
+      });
+    }
+
     return res.status(500).json({
       message: "Internal server error",
       success: false,
@@ -121,7 +152,9 @@ export const getUserbyUsername = async (req, res) => {
 
     const user = await User.findOne({
       username
-    }).select("-password");
+    })
+      // Private details only belong to the account owner (GET /user/me).
+      .select("-password -email -blocked -bookmarks -comments -storyArchiveEnabled");
 
     if (!user) {
       return res.status(404).json({
@@ -146,7 +179,7 @@ export const getUserbyUsername = async (req, res) => {
 
 export const getSuggesetedUsers = async (req, res) => {
   try {
-    const author = await User.findById(req.id).select("following").lean();
+    const author = await User.findById(req.id).select("following blocked").lean();
 
     if (!author) {
       return res.status(404).json({
@@ -155,11 +188,17 @@ export const getSuggesetedUsers = async (req, res) => {
       })
     }
 
-    const excludedIds = [req.id, ...(author.following || [])];
+    const excludedIds = [
+      req.id,
+      ...(author.following || []),
+      ...(author.blocked || []),
+    ];
 
     const suggestedUsers = await User.find({
       _id: { $nin: excludedIds },
-    }).select("username profilePicture").limit(10).lean();
+      // Following someone who blocked you is refused, so don't suggest it.
+      blocked: { $ne: req.id },
+    }).select("username name profilePicture").limit(10).lean();
 
     return res.status(200).json({
       success: true,
@@ -214,12 +253,23 @@ export const followOrUnfollow = async (req, res) => {
         ),
       ]);
 
+      emitFollowUpdate(req.app.get("io"), ownerId, otherId, false);
 
       return res.status(200).json({
         message: "Unfollowed successfully",
         success: true,
         isFollowing: false,
         followersCount: Math.max(targetUser.followers.length - 1, 0),
+      });
+    }
+
+    const hasBlocked = (person, otherPersonId) =>
+      (person.blocked || []).some((id) => String(id) === String(otherPersonId));
+
+    if (hasBlocked(targetUser, ownerId) || hasBlocked(user, otherId)) {
+      return res.status(403).json({
+        message: "You can't follow this user.",
+        success: false,
       });
     }
 
@@ -234,6 +284,8 @@ export const followOrUnfollow = async (req, res) => {
         { $addToSet: { followers: ownerId } }
       ),
     ]);
+
+    emitFollowUpdate(req.app.get("io"), ownerId, otherId, true);
 
     await createNotification({
         recipient: otherId,
@@ -436,6 +488,11 @@ export const blockUser = async (req, res) => {
       ),
     ]);
 
+    const io = req.app.get("io");
+
+    emitFollowUpdate(io, ownerId, targetUserId, false);
+    emitFollowUpdate(io, targetUserId, ownerId, false);
+
     return res.status(200).json({
       success: true,
       isBlocked: true,
@@ -495,6 +552,8 @@ export const removeFollower = async (req, res) => {
         $pull: { following: ownerId },
       }),
     ]);
+
+    emitFollowUpdate(req.app.get("io"), targetUserId, ownerId, false);
 
     return res.status(200).json({
       success: true,

@@ -202,7 +202,7 @@ const Sidebar = ({ notificationsOpen, onNotificationsClick }) => {
       </NavLink>
 
       {/* Navigation */}
-      <nav className="flex min-h-0 flex-1 flex-col gap-5 overflow-x-hidden overflow-y-auto">
+      <nav className="flex min-h-0 flex-1 flex-col gap-4 overflow-x-hidden ">
         {navItems.map((item) => {
           const isNotificationItem = item.name === "Notifications";
 
@@ -240,7 +240,7 @@ const Sidebar = ({ notificationsOpen, onNotificationsClick }) => {
       </nav>
 
       {/* Current User */}
-      <div
+      {/* <div
         className="
           mb-4 flex h-14 shrink-0 items-center
           justify-center gap-0
@@ -277,7 +277,7 @@ const Sidebar = ({ notificationsOpen, onNotificationsClick }) => {
             @{user?.username}
           </p>
         </div>
-      </div>
+      </div> */}
 
       {/* More Menu & Popup */}
       <div ref={moreRef} className="relative mt-auto">

@@ -1,0 +1,5 @@
+# Large, private or machine-specific. None of this belongs in Git.
+media/
+backups/
+reports/
+*.local

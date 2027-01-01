@@ -10,7 +10,7 @@ import {
 
 import { getDiscoverPosts, searchPosts } from "@/services/postService";
 import { searchUsers } from "@/services/userService";
-import { useAuth } from "@/context/AuthContext";
+import { usePosts } from "@/context/PostContext";
 import CommentDialog from "@/components/post/CommentDialog";
 
 const getVideoThumbnail = (url) => {
@@ -23,12 +23,12 @@ const getVideoThumbnail = (url) => {
 
 const Search = () => {
   const navigate = useNavigate();
-  const { user: currentUser } = useAuth();
 
   const [query, setQuery] = useState("");
   const [mode, setMode] = useState("discover");
   const [submittedQuery, setSubmittedQuery] = useState("");
 
+  const { getPostState, syncPosts, isPostDeleted } = usePosts();
   const [posts, setPosts] = useState([]);
   const [postResults, setPostResults] = useState([]);
   const [users, setUsers] = useState([]);
@@ -44,8 +44,6 @@ const Search = () => {
 
   const [selectedPost, setSelectedPost] = useState(null);
   const [openComment, setOpenComment] = useState(false);
-  const [isLiked, setIsLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(0);
 
   // Load recent posts for the default Discover view.
   useEffect(() => {
@@ -59,6 +57,7 @@ const Search = () => {
 
         if (!cancelled) {
           setPosts(response.posts || []);
+          syncPosts(response.posts || []);
           setDiscoverError("");
         }
       })
@@ -79,7 +78,7 @@ const Search = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [syncPosts]);
 
   // Typing searches people after a short debounce.
   useEffect(() => {
@@ -139,6 +138,7 @@ const Search = () => {
 
         if (!cancelled) {
           setPostResults(response.posts || []);
+          syncPosts(response.posts || []);
           setPostError("");
         }
       })
@@ -159,7 +159,7 @@ const Search = () => {
     return () => {
       cancelled = true;
     };
-  }, [mode, submittedQuery, postRetry]);
+  }, [mode, submittedQuery, postRetry, syncPosts]);
 
   const handleQueryChange = (event) => {
     const value = event.target.value;
@@ -208,23 +208,16 @@ const Search = () => {
   const handlePostClick = (post) => {
     if (!post?._id) return;
     setSelectedPost(post);
-    const currentUserId = currentUser?._id;
-    const userLiked = post.likes?.some(
-      (l) => (typeof l === "object" ? l?._id : l) === currentUserId,
-    );
-    setIsLiked(Boolean(userLiked));
-    setLikeCount(post.likes?.length ?? post.likeCount ?? 0);
     setOpenComment(true);
   };
 
   const renderPostGrid = (items) => (
     <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 md:gap-4">
-      {items.map((post) => {
+      {items.filter((post) => !isPostDeleted(post)).map((post) => {
         const isVideo =
           post.mediaType === "video" ||
           Boolean(post.image?.url?.match(/\.(mp4|mov|webm|m4v)($|\?)/i));
-        const likeCount = post.likes?.length ?? post.likeCount ?? 0;
-        const commentCount = post.comments?.length ?? 0;
+        const { likeCount, commentCount } = getPostState(post);
         const thumbnailUrl = isVideo
           ? getVideoThumbnail(post.image?.url)
           : post.image?.url;
@@ -305,7 +298,7 @@ const Search = () => {
   );
 
   return (
-    <main className="min-h-screen mr-50 bg-[#F7F6F3] px-4 py-6 md:px-8 dark:bg-black">
+    <main className="min-h-screen bg-[#F7F6F3] px-4 py-6 md:px-8 dark:bg-black">
       <div className="mx-auto max-w-4xl">
         <form
           onSubmit={handleSubmit}
@@ -445,43 +438,6 @@ const Search = () => {
           openComment={openComment}
           setOpenComment={setOpenComment}
           post={selectedPost}
-          isLiked={isLiked}
-          likeCount={likeCount}
-          onLikeChange={(newIsLiked, newCount) => {
-            setIsLiked(newIsLiked);
-            setLikeCount(newCount);
-            const updateList = (list) =>
-              list.map((p) =>
-                p._id === selectedPost._id
-                  ? {
-                      ...p,
-                      likeCount: newCount,
-                      likes: newIsLiked
-                        ? [...(p.likes || []), currentUser?._id]
-                        : (p.likes || []).filter(
-                            (id) =>
-                              (typeof id === "object" ? id?._id : id) !==
-                              currentUser?._id,
-                          ),
-                    }
-                  : p,
-              );
-            setPosts(updateList);
-            setPostResults(updateList);
-          }}
-          onCommentAdded={() => {
-            const updateComments = (list) =>
-              list.map((p) =>
-                p._id === selectedPost._id
-                  ? {
-                      ...p,
-                      comments: [...(p.comments || []), {}],
-                    }
-                  : p,
-              );
-            setPosts(updateComments);
-            setPostResults(updateComments);
-          }}
         />
       )}
     </main>

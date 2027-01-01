@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import validateObjectId from "../middleware/validateObjectId.js";
 import upload from "../middleware/uploadMiddleware.js";
 import {
   archiveStory,
@@ -14,6 +15,7 @@ import {
 const router = express.Router();
 
 router.use(authMiddleware);
+router.param("id", validateObjectId);
 
 router.post("/create", upload.single("media"), createStory);
 router.get("/feed", getFeedStories);

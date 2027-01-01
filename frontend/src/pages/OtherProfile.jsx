@@ -1,11 +1,14 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import { ArrowLeft, Loader2 } from "lucide-react";
 import { toast } from "sonner";
 
-import api from "@/services/api";
-import { followOrUnfollow, getUserByUsername } from "@/services/userService";
+import { getUserByUsername } from "@/services/userService";
 import { useAuth } from "@/context/AuthContext";
+import { usePosts } from "@/context/PostContext";
+import { useReconnect, useSocketEvent } from "@/hooks/useSocketEvent";
+import socket from "@/services/socket";
+import { useFollow } from "@/context/FollowContext";
 import ProfileTabs from "@/components/profile/ProfileTabs";
 import FollowersFollowingDialog from "@/components/profile/FollowersFollowingDialog";
 import { getPostsByUsername,} from "@/services/postService";
@@ -14,18 +17,25 @@ export default function OtherProfile() {
   const { username } = useParams();
   const navigate = useNavigate();
   const { user: currentUser } = useAuth();
+  const currentUserId = currentUser?._id;
+  const {
+    isFollowing: isFollowingUser,
+    isFollowPending,
+    toggleFollow,
+    syncFollowing,
+  } = useFollow();
+
+  const { syncPosts, isPostDeleted } = usePosts();
 
   const [user, setUser] = useState(null);
   const [posts, setPosts] = useState([]);
   const [loading, setLoading] = useState(true);
 
-  const [isFollowing, setIsFollowing] = useState(false);
-  const [followerCount, setFollowerCount] = useState(0);
-  const [followingCount, setFollowingCount] = useState(0);
-  const [followingLoading, setFollowingLoading] = useState(false);
-
   const [dialogOpen, setDialogOpen] = useState(false);
   const [dialogTab, setDialogTab] = useState("followers");
+  // Changes to reload everything after a dropped connection.
+  const [reloadKey, setReloadKey] = useState(0);
+  const loadedUsernameRef = useRef(null);
   const [expandedBio, setExpandedBio] = useState(false);
 
   // Fetch the profile
@@ -38,13 +48,15 @@ export default function OtherProfile() {
       return;
     }
 
+    // Keep showing the profile while the same one reloads.
+    const isReload = loadedUsernameRef.current === username;
+
     try {
-      setLoading(true);
-      setUser(null);
-      setPosts([]);
-      setIsFollowing(false);
-      setFollowerCount(0);
-      setFollowingCount(0);
+      if (!isReload) {
+        setLoading(true);
+        setUser(null);
+        setPosts([]);
+      }
 
       const [profileResponse, postsResponse] = await Promise.all([
         getUserByUsername(username),
@@ -75,25 +87,23 @@ export default function OtherProfile() {
 
       setUser(profile);
       setPosts(posts);
-      setFollowerCount(profile.followers?.length || 0);
-      setFollowingCount(profile.following?.length || 0);
+      syncPosts(posts);
+      loadedUsernameRef.current = username;
 
-      const currentUserId = currentUser?._id;
-
-      const alreadyFollowing = (
-        profile.followers || []
-      ).some((follower) => {
-        const followerId =
-          typeof follower === "object" ? follower?._id : follower;
-
-        return String(followerId) === String(currentUserId);
-      });
-
-      setIsFollowing(Boolean(alreadyFollowing));
+      // This response is fresher than the session's cached following list.
+      syncFollowing(
+        profile,
+        (profile.followers || []).some(
+          (follower) =>
+            String(follower?._id ?? follower) === String(currentUserId)
+        )
+      );
     } catch (error) {
       if (cancelled) return;
 
       console.error("Fetch profile error:", error);
+
+      if (isReload) return;
 
       toast.error(
         error.response?.data?.message ||
@@ -112,54 +122,67 @@ export default function OtherProfile() {
   return () => {
     cancelled = true;
   };
-}, [username, currentUser?._id]);
+}, [username, currentUserId, syncFollowing, syncPosts, reloadKey]);
 
-  // Follow / Unfollow
-  const handleFollow = async () => {
-    if (!user?._id || followingLoading) return;
+  const profileId = user?._id;
 
-    // Don't show a Follow button for your own profile.
-    if (String(user._id) === String(currentUser?._id)) return;
+  // Ask for follow updates about this person, even between other people.
+  useEffect(() => {
+    if (!profileId) return;
 
-    try {
-      setFollowingLoading(true);
+    const watch = () => socket.emit("profile:watch", profileId);
 
-      const response = await followOrUnfollow(user._id);
+    if (socket.connected) watch();
+    // The server forgets this whenever the connection drops.
+    socket.on("connect", watch);
 
-      console.log("Follow response:", response);
+    return () => {
+      socket.off("connect", watch);
+      if (socket.connected) socket.emit("profile:unwatch", profileId);
+    };
+  }, [profileId]);
 
-      if (!response?.success) {
-        throw new Error(response?.message || "Failed to update follow status");
+  useSocketEvent("follow:updated", ({ followerId, followingId, isFollowing }) => {
+    const update = (list = [], id) => {
+      const others = list.filter((item) => String(item?._id ?? item) !== id);
+      return isFollowing ? [...others, id] : others;
+    };
+
+    setUser((previous) => {
+      if (previous?._id === followingId) {
+        return { ...previous, followers: update(previous.followers, followerId) };
       }
 
-      setIsFollowing(Boolean(response.isFollowing));
-
-      if (typeof response.followersCount === "number") {
-        setFollowerCount(response.followersCount);
-      } else {
-        // Fallback if the backend doesn't return followersCount.
-        setFollowerCount((count) =>
-          Math.max(0, count + (response.isFollowing ? 1 : -1)),
-        );
+      if (previous?._id === followerId) {
+        return { ...previous, following: update(previous.following, followingId) };
       }
 
-      toast.success(
-        response.isFollowing
-          ? "Following successfully"
-          : "Unfollowed successfully",
-      );
-    } catch (error) {
-      console.error("Follow/Unfollow error:", error);
+      return previous;
+    });
+  });
 
-      toast.error(
-        error.response?.data?.message ||
-          error.message ||
-          "Failed to update follow status",
-      );
-    } finally {
-      setFollowingLoading(false);
-    }
-  };
+  useSocketEvent("post:created", ({ post }) => {
+    if (post.author?._id !== profileId) return;
+
+    setPosts((previous) =>
+      previous.some((item) => item._id === post._id)
+        ? previous
+        : [post, ...previous],
+    );
+  });
+
+  useReconnect(() => setReloadKey((key) => key + 1));
+
+  // Everyone else's follows plus our own, so the count always matches the
+  // button, wherever on the page the follow happened.
+  const isFollowing = isFollowingUser(user);
+  const followingLoading = isFollowPending(user);
+  const followerCount =
+    (user?.followers || []).filter(
+      (follower) =>
+        String(follower?._id ?? follower) !== String(currentUser?._id)
+    ).length + (isFollowing ? 1 : 0);
+  const followingCount = user?.following?.length || 0;
 
   if (loading) {
     return (
@@ -233,7 +256,7 @@ export default function OtherProfile() {
                   <button
                     type="button"
                     disabled={followingLoading}
-                    onClick={handleFollow}
+                    onClick={() => toggleFollow(user)}
                     className={`inline-flex min-w-20 items-center justify-center gap-2 rounded-full px-3 py-2 text-sm font-semibold transition disabled:cursor-not-allowed disabled:opacity-60 ${
                       isFollowing
                         ? "border border-[#E4E1DB] dark:border-[#333333] bg-white dark:bg-[#1C1C1E] text-[#1B1C20] dark:text-white hover:bg-[#F7F6F3] dark:hover:bg-[#262626]"
@@ -243,11 +266,7 @@ export default function OtherProfile() {
                     {followingLoading && (
                       <Loader2 size={15} className="animate-spin" />
                     )}
-                    {followingLoading
-                      ? "Please wait"
-                      : isFollowing
-                        ? "Following"
-                        : "Follow"}
+                    {isFollowing ? "Following" : "Follow"}
                   </button>
                 )}
               </div>
@@ -277,7 +296,7 @@ export default function OtherProfile() {
               <div className="mt-5 flex flex-wrap items-center gap-6">
                 <div>
                   <p className="text-lg font-bold text-[#1B1C20] dark:text-white">
-                    {user.posts?.length || 0}
+                    {posts.filter((post) => !isPostDeleted(post)).length}
                   </p>
                   <p className="text-xs text-[#686A72] dark:text-neutral-400">Posts</p>
                 </div>
@@ -328,18 +347,6 @@ export default function OtherProfile() {
           userId={user?._id}
           initialTab={dialogTab}
           isOwnProfile={false}
-          onStatsChange={async () => {
-            try {
-              const res = await getUserByUsername(username);
-              const data = res?.data ?? res;
-              if (data?.success && data?.user) {
-                setFollowerCount(data.user.followers?.length || 0);
-                setFollowingCount(data.user.following?.length || 0);
-              }
-            } catch (e) {
-              console.error(e);
-            }
-          }}
         />
       </div>
     </main>

@@ -1,5 +1,6 @@
 import express from "express";
 import authMiddleware from "../middleware/authMiddleware.js";
+import validateObjectId from "../middleware/validateObjectId.js";
 import upload from "../middleware/uploadMiddleware.js";
 import {
   blockUser,
@@ -32,6 +33,6 @@ router.get("/:id/following", authMiddleware, getUserFollowing);
 router.post("/:id/remove-follower", authMiddleware, removeFollower);
 
 router.get("/:username", authMiddleware, getUserbyUsername);
-router.post("/:id/follow", authMiddleware, followOrUnfollow);
+router.post("/:id/follow", authMiddleware, validateObjectId, followOrUnfollow);
 
 export default router;

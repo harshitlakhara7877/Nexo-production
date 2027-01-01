@@ -47,6 +47,22 @@ export function initializeSocket(server) {
 
     console.log(`Socket connected: user=${userId}, socket=${socket.id}`);
 
+    // Sent while a profile page is open, so its counts can stay live.
+    const profileRoom = (id) =>
+      typeof id === "string" && /^[0-9a-f]{24}$/i.test(id)
+        ? `profile:${id}`
+        : null;
+
+    socket.on("profile:watch", (id) => {
+      const room = profileRoom(id);
+      if (room) socket.join(room);
+    });
+
+    socket.on("profile:unwatch", (id) => {
+      const room = profileRoom(id);
+      if (room) socket.leave(room);
+    });
+
     socket.on("disconnect", (reason) => {
       console.log(
         `Socket disconnected: user=${userId}, reason=${reason}`

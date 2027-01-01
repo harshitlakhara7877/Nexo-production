@@ -361,6 +361,7 @@ export default function NotificationPanel({ onClose }) {
 
   return () => {
     socket.off("notification:new", handleNewNotification);
+    socket.off("notification:read", handleNotificationRead);
   };
 }, [activeFilter, page]);
 
@@ -411,7 +412,7 @@ export default function NotificationPanel({ onClose }) {
           Number.isFinite(Number(response.unreadCount))
         ) {
           setUnreadCount(
-            Math.max(0, Number(response.unreadCount)-1),
+            Math.max(0, Number(response.unreadCount)),
           );
         } else {
           await refreshUnreadCount();
@@ -515,6 +516,17 @@ export default function NotificationPanel({ onClose }) {
           </div>
 
           <div className="flex shrink-0 items-center gap-1">
+            {unreadCount > 0 && (
+              <button
+                type="button"
+                onClick={handleMarkAllRead}
+                disabled={markingAll}
+                className="rounded-full px-3 py-2 text-xs font-semibold text-[#FF4D00] transition hover:bg-[#FFF0E8] disabled:opacity-50 dark:hover:bg-[#2A180E]"
+              >
+                Mark all as read
+              </button>
+            )}
+
             <button
               type="button"
               onClick={onClose}

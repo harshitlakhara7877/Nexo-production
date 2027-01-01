@@ -15,6 +15,8 @@ import {
   toggleBookmark,
 } from "@/services/postService";
 import { useAuth } from "@/context/AuthContext";
+import { useReconnect, useSocketEvent } from "@/hooks/useSocketEvent";
+import { usePosts } from "@/context/PostContext";
 import CommentDialog from "@/components/post/CommentDialog";
 
 const getVideoThumbnail = (url) => {
@@ -27,21 +29,29 @@ const getVideoThumbnail = (url) => {
 
 const Bookmarks = () => {
   const navigate = useNavigate();
-  const { user: currentUser } = useAuth();
+  const { user: currentUser, setUser } = useAuth();
 
-  const [posts, setPosts] = useState([]);
+  const { getPostState, syncPosts, isPostDeleted } = usePosts();
+
+  // Everything loaded, narrowed to what is still saved. Bookmarks can also be
+  // removed from the post dialog or on another device.
+  const [loadedPosts, setPosts] = useState([]);
+  const savedIds = new Set(
+    (currentUser?.bookmarks || []).map((item) => String(item?._id ?? item)),
+  );
+  const posts = loadedPosts.filter(
+    (post) => savedIds.has(String(post._id)) && !isPostDeleted(post),
+  );
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [removingId, setRemovingId] = useState(null);
 
   const [selectedPost, setSelectedPost] = useState(null);
   const [openComment, setOpenComment] = useState(false);
-  const [isLiked, setIsLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(0);
 
-  const fetchBookmarks = useCallback(async () => {
+  const fetchBookmarks = useCallback(async (quiet = false) => {
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError("");
 
       const response = await getBookmarkedPosts();
@@ -53,8 +63,11 @@ const Bookmarks = () => {
       }
 
       setPosts(response.posts || []);
+      syncPosts(response.posts || []);
     } catch (err) {
       console.error("Fetch bookmarks error:", err);
+
+      if (quiet) return;
 
       setError(
         err.response?.data?.message ||
@@ -64,21 +77,24 @@ const Bookmarks = () => {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [syncPosts]);
 
   useEffect(() => {
     fetchBookmarks();
   }, [fetchBookmarks]);
 
+  // A post saved elsewhere isn't in this list yet, so load it.
+  useSocketEvent("bookmark:updated", ({ postId, isBookmarked }) => {
+    if (isBookmarked && !loadedPosts.some((post) => post._id === postId)) {
+      fetchBookmarks(true);
+    }
+  });
+
+  useReconnect(() => fetchBookmarks(true));
+
   const handlePostClick = (post) => {
     if (!post?._id) return;
     setSelectedPost(post);
-    const currentUserId = currentUser?._id;
-    const userLiked = post.likes?.some(
-      (l) => (typeof l === "object" ? l?._id : l) === currentUserId,
-    );
-    setIsLiked(Boolean(userLiked));
-    setLikeCount(post.likes?.length ?? post.likeCount ?? 0);
     setOpenComment(true);
   };
 
@@ -98,10 +114,14 @@ const Bookmarks = () => {
         );
       }
 
-      setPosts((currentPosts) =>
-        currentPosts.filter(
-          (item) => String(item._id) !== String(post._id)
-        )
+      // This list and every bookmark button read from here.
+      setUser((previous) =>
+        previous && {
+          ...previous,
+          bookmarks: (previous.bookmarks || []).filter(
+            (item) => String(item?._id ?? item) !== String(post._id)
+          ),
+        }
       );
 
       toast.success("Removed from bookmarks");
@@ -162,7 +182,7 @@ const Bookmarks = () => {
             {error}{" "}
             <button
               type="button"
-              onClick={fetchBookmarks}
+              onClick={() => fetchBookmarks()}
               className="font-medium text-[#FF4D00] hover:underline"
             >
               Try again
@@ -278,12 +298,12 @@ const Bookmarks = () => {
                       <div className="flex items-center gap-3 text-sm font-semibold text-white">
                         <span className="flex items-center gap-1">
                           <Heart size={16} />
-                          {post.likes?.length || 0}
+                          {getPostState(post).likeCount}
                         </span>
 
                         <span className="flex items-center gap-1">
                           <MessageCircle size={16} />
-                          {post.comments?.length || 0}
+                          {getPostState(post).commentCount}
                         </span>
                       </div>
 
@@ -329,41 +349,6 @@ const Bookmarks = () => {
           openComment={openComment}
           setOpenComment={setOpenComment}
           post={selectedPost}
-          isLiked={isLiked}
-          likeCount={likeCount}
-          onLikeChange={(newIsLiked, newCount) => {
-            setIsLiked(newIsLiked);
-            setLikeCount(newCount);
-            setPosts((current) =>
-              current.map((p) =>
-                p._id === selectedPost._id
-                  ? {
-                      ...p,
-                      likeCount: newCount,
-                      likes: newIsLiked
-                        ? [...(p.likes || []), currentUser?._id]
-                        : (p.likes || []).filter(
-                            (id) =>
-                              (typeof id === "object" ? id?._id : id) !==
-                              currentUser?._id,
-                          ),
-                    }
-                  : p,
-              ),
-            );
-          }}
-          onCommentAdded={() => {
-            setPosts((current) =>
-              current.map((p) =>
-                p._id === selectedPost._id
-                  ? {
-                      ...p,
-                      comments: [...(p.comments || []), {}],
-                    }
-                  : p,
-              ),
-            );
-          }}
         />
       )}
     </main>
