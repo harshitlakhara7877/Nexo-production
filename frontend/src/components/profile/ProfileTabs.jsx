@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import {
   Heart,
@@ -7,7 +7,7 @@ import {
   Play,
   Sparkles,
 } from "lucide-react";
-import { useAuth } from "@/context/AuthContext";
+import { usePosts } from "@/context/PostContext";
 import CommentDialog from "@/components/post/CommentDialog";
 
 const getVideoThumbnail = (url) => {
@@ -19,19 +19,31 @@ const getVideoThumbnail = (url) => {
 };
 
 const ProfileTabs = ({
-  posts = [],
-  likedPosts = [],
+  posts: allPosts = [],
+  likedPosts: loadedLikedPosts = [],
   showLikedTab = true,
   showCreateButton = true,
 }) => {
   const navigate = useNavigate();
-  const { user: currentUser } = useAuth();
+  const { getPostState, isPostDeleted } = usePosts();
+
+  const posts = allPosts.filter((post) => !isPostDeleted(post));
+
+  // Follows likes and unlikes made anywhere, including on your own posts.
+  const likedPosts = useMemo(() => {
+    const byId = new Map(
+      [...allPosts, ...loadedLikedPosts].map((post) => [post._id, post]),
+    );
+
+    return [...byId.values()]
+      .filter((post) => !isPostDeleted(post) && getPostState(post).isLiked)
+      .sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
+  }, [allPosts, loadedLikedPosts, getPostState, isPostDeleted]);
+
   const [activeTab, setActiveTab] = useState("posts");
 
   const [selectedPost, setSelectedPost] = useState(null);
   const [openComment, setOpenComment] = useState(false);
-  const [isLiked, setIsLiked] = useState(false);
-  const [likeCount, setLikeCount] = useState(0);
 
   const currentTab = showLikedTab ? activeTab : "posts";
   const isLikedTab = currentTab === "liked";
@@ -41,13 +53,6 @@ const ProfileTabs = ({
   const handlePostClick = (post) => {
     if (!post?._id) return;
     setSelectedPost(post);
-    const currentUserId = currentUser?._id;
-    const userLiked =
-      post.likes?.some(
-        (l) => (typeof l === "object" ? l?._id : l) === currentUserId,
-      ) || (isLikedTab && Boolean(currentUserId));
-    setIsLiked(Boolean(userLiked));
-    setLikeCount(post.likes?.length ?? post.likeCount ?? 0);
     setOpenComment(true);
   };
 
@@ -184,8 +189,7 @@ const ProfileTabs = ({
               const isVideo =
                 post.mediaType === "video" ||
                 Boolean(post.image?.url?.match(/\.(mp4|mov|webm|m4v)($|\?)/i));
-              const likeCount = post.likes?.length ?? post.likeCount ?? 0;
-              const commentCount = post.comments?.length ?? 0;
+              const { likeCount, commentCount } = getPostState(post);
               const thumbnailUrl = isVideo
                 ? getVideoThumbnail(post.image?.url)
                 : post.image?.url;
@@ -284,38 +288,6 @@ const ProfileTabs = ({
           openComment={openComment}
           setOpenComment={setOpenComment}
           post={selectedPost}
-          isLiked={isLiked}
-          likeCount={likeCount}
-          onLikeChange={(newIsLiked, newCount) => {
-            setIsLiked(newIsLiked);
-            setLikeCount(newCount);
-            if (selectedPost) {
-              selectedPost.likeCount = newCount;
-              if (selectedPost.likes) {
-                const currentUserId = currentUser?._id;
-                if (newIsLiked) {
-                  if (
-                    !selectedPost.likes.some(
-                      (l) =>
-                        (typeof l === "object" ? l?._id : l) === currentUserId,
-                    )
-                  ) {
-                    selectedPost.likes.push(currentUserId);
-                  }
-                } else {
-                  selectedPost.likes = selectedPost.likes.filter(
-                    (l) =>
-                      (typeof l === "object" ? l?._id : l) !== currentUserId,
-                  );
-                }
-              }
-            }
-          }}
-          onCommentAdded={() => {
-            if (selectedPost) {
-              selectedPost.comments = [...(selectedPost.comments || []), {}];
-            }
-          }}
         />
       )}
     </section>

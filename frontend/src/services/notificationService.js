@@ -25,7 +25,7 @@ export const markNotificationRead = async(notificationId) => {
 }
 
 export const markAllNotificationsRead = async() => {
-    const response = await api.get("/notifications/read-all")
+    const response = await api.patch("/notifications/read-all")
     
     return response.data;
 }

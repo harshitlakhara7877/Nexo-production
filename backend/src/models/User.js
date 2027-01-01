@@ -69,6 +69,11 @@ const userSchema = new mongoose.Schema({
       ref: "User",
     }
   ],
+  // Off means finished stories are removed instead of kept in the archive.
+  storyArchiveEnabled: {
+    type: Boolean,
+    default: true,
+  },
   comments:[{
       type: mongoose.Schema.Types.ObjectId,
       ref: "Comments",

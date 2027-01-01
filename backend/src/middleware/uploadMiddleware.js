@@ -40,12 +40,12 @@ const fileFilter = (req, file, cb) => {
     return cb(null, true);
   }
 
-  return cb(
-    new Error(
-      "Only supported images (JPEG, PNG, JPG, WebP), audio, or video files are allowed."
-    ),
-    false
+  const error = new Error(
+    "Only supported images (JPEG, PNG, JPG, WebP), audio, or video files are allowed."
   );
+  error.status = 400;
+
+  return cb(error, false);
 };
 
 const upload = multer({

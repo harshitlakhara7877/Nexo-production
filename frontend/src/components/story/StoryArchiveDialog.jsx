@@ -87,7 +87,9 @@ export default function StoryArchiveDialog({ isOpen, onClose }) {
                 </div>
                 <h3 className="text-base font-semibold">No Archived Stories</h3>
                 <p className="mt-1 max-w-xs text-xs text-[#686A72] dark:text-neutral-400">
-                  Stories you share will be archived here automatically after 24 hours. Only you can see your archive.
+                  {user?.storyArchiveEnabled === false
+                    ? "Saving stories to your archive is off. You can turn it on in Settings."
+                    : "Stories you share will be archived here automatically after 24 hours. Only you can see your archive."}
                 </p>
               </div>
             ) : (

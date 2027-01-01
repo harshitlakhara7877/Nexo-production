@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom";
 import { toast } from "sonner";
 import { toggleMuteConversation } from "@/services/messageService";
 import { blockUser } from "@/services/userService";
+import { useFollow } from "@/context/FollowContext";
 
 const getName = (user) => user?.name || user?.username || "Nexo user";
 
@@ -34,6 +35,7 @@ export default function ChatDetails({
   const [showBlockDialog, setShowBlockDialog] = useState(false);
 
   const navigate = useNavigate();
+  const { syncFollowing } = useFollow();
 
   const handleToggleMute = async () => {
     if (!contact?._id || muting) return;
@@ -71,6 +73,8 @@ export default function ChatDetails({
       const res = await blockUser(contact._id);
       if (res?.success) {
         setBlocked(res.isBlocked);
+        // Blocking also removes the follow on the server.
+        if (res.isBlocked) syncFollowing(contact, false);
         onBlockChanged?.(res.isBlocked);
         toast.success(res.isBlocked ? "User blocked" : "User unblocked");
         setShowBlockDialog(false);

@@ -1,5 +1,8 @@
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
+import { toast } from "sonner";
 import {
+  Archive,
   ArrowLeft,
   Bookmark,
   ChevronRight,
@@ -7,6 +10,8 @@ import {
   Sun,
   UserRound,
 } from "lucide-react";
+import { useAuth } from "@/context/AuthContext";
+import { updateProfile } from "@/services/userService";
 import { useTheme } from "@/context/ThemeContext";
 
 const settingsGroups = [
@@ -34,8 +39,54 @@ const settingsGroups = [
   },
 ];
 
+const Toggle = ({ on }) => (
+  <div
+    className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
+      on ? "bg-[#FF4D00]" : "bg-gray-200"
+    }`}
+  >
+    <span
+      className={`pointer-events-none inline-block size-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
+        on ? "translate-x-5" : "translate-x-0"
+      }`}
+    />
+  </div>
+);
+
 const Settings = () => {
   const navigate = useNavigate();
+  const { user, setUser } = useAuth();
+  const [savingArchive, setSavingArchive] = useState(false);
+
+  // On for everyone who hasn't turned it off.
+  const archiveEnabled = user?.storyArchiveEnabled !== false;
+
+  const setArchive = (enabled) =>
+    setUser((previous) =>
+      previous && { ...previous, storyArchiveEnabled: enabled },
+    );
+
+  const handleArchiveToggle = async () => {
+    if (savingArchive) return;
+
+    const enabled = !archiveEnabled;
+
+    setSavingArchive(true);
+    setArchive(enabled);
+
+    try {
+      const response = await updateProfile({ storyArchiveEnabled: enabled });
+      if (!response?.success) throw new Error(response?.message);
+    } catch (error) {
+      setArchive(!enabled);
+      toast.error(
+        error.response?.data?.message || "Unable to save this setting",
+      );
+    } finally {
+      setSavingArchive(false);
+    }
+  };
+
   const { theme, toggleTheme } = useTheme();
 
   return (
@@ -86,17 +137,40 @@ const Settings = () => {
                     </p>
                   </div>
                 </div>
-                <div
-                  className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer rounded-full border-2 border-transparent transition-colors duration-200 ease-in-out ${
-                    theme === "dark" ? "bg-[#FF4D00]" : "bg-gray-200"
-                  }`}
-                >
-                  <span
-                    className={`pointer-events-none inline-block size-5 transform rounded-full bg-white shadow-lg ring-0 transition duration-200 ease-in-out ${
-                      theme === "dark" ? "translate-x-5" : "translate-x-0"
-                    }`}
-                  />
+                <Toggle on={theme === "dark"} />
+              </button>
+            </div>
+          </section>
+
+          <section>
+            <h2 className="mb-3 px-1 text-xs font-semibold uppercase tracking-wider text-[#8B8D94] dark:text-neutral-400">
+              Stories
+            </h2>
+            <div className="overflow-hidden rounded-2xl border border-[#E4E1DB] bg-white dark:border-[#262626] dark:bg-[#121212]">
+              <button
+                type="button"
+                role="switch"
+                aria-checked={archiveEnabled}
+                disabled={savingArchive}
+                onClick={handleArchiveToggle}
+                className="flex w-full items-center justify-between gap-4 px-4 py-4 text-left transition hover:bg-[#FCFAF7] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#FF4D00] sm:px-5 dark:hover:bg-[#1A1A1A]"
+              >
+                <div className="flex items-center gap-4">
+                  <span className="flex size-10 shrink-0 items-center justify-center rounded-xl bg-[#FFF0E8] text-[#FF4D00] dark:bg-[#2A180E]">
+                    <Archive size={19} strokeWidth={1.8} />
+                  </span>
+                  <div>
+                    <span className="font-semibold text-sm text-[#1B1C20] dark:text-white">
+                      Save stories to archive
+                    </span>
+                    <p className="text-xs text-[#686A72] dark:text-neutral-400">
+                      {archiveEnabled
+                        ? "Stories move to your private archive after 24 hours"
+                        : "Stories are deleted for good after 24 hours"}
+                    </p>
+                  </div>
                 </div>
+                <Toggle on={archiveEnabled} />
               </button>
             </div>
           </section>

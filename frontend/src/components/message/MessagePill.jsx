@@ -14,9 +14,12 @@ export default function MessagePill() {
   const [recentSenders, setRecentSenders] = useState([]);
 
   const isMessagesPage = pathname === "/messages";
+  // On small screens the pill would cover the reel's caption and actions.
+  const isExplorePage = pathname === "/explore";
+  const userId = user?._id;
 
   const refreshConversations = useCallback(async () => {
-    if (!user) return;
+    if (!userId) return;
     try {
       const res = await getConversations();
       if (res?.success && Array.isArray(res.conversations)) {
@@ -42,7 +45,7 @@ export default function MessagePill() {
     } catch (err) {
       // Quietly fail
     }
-  }, [user]);
+  }, [userId]);
 
   useEffect(() => {
     refreshConversations();
@@ -69,7 +72,7 @@ export default function MessagePill() {
     <button
       type="button"
       onClick={() => navigate("/messages")}
-      className="fixed bottom-6 right-6 z-40 flex items-center gap-2.5 rounded-full border border-[#E4E1DB] bg-white px-4 py-2.5 shadow-xl transition-all hover:scale-105 hover:shadow-2xl dark:border-[#262626] dark:bg-[#181818]"
+      className={`fixed bottom-6 right-6 z-40 ${isExplorePage ? "hidden lg:flex" : "flex"} items-center gap-2.5 rounded-full border border-[#E4E1DB] bg-white px-4 py-2.5 shadow-xl transition-all hover:scale-105 hover:shadow-2xl dark:border-[#262626] dark:bg-[#181818]`}
       title="Open Messages"
     >
       {/* Senders avatars or icon */}

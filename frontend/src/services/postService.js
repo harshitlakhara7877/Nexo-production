@@ -7,6 +7,13 @@ export const getFeed = async () => {
 }
 
 
+// `seen` holds the ids already loaded, so nothing is ever sent twice.
+export const getMoreFeed = async (seen) => {
+  const response = await api.post("/post/feed/more", { seen });
+
+  return response.data;
+};
+
 export const createPost = async (formData) => {
   const response = await api.post("/post/create", formData);
   
@@ -79,6 +86,11 @@ export const getBookmarkedPosts = async () => {
 
 export const toggleBookmark = async (postId) => {
   const response = await api.post(`/post/${postId}/bookmark`);
+  return response.data;
+};
+
+export const syncPosts = async (ids) => {
+  const response = await api.post("/post/sync", { ids });
   return response.data;
 };
 

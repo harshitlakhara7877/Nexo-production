@@ -1,144 +1,100 @@
-import { useCallback, useEffect, useState } from "react";
-import {
-  AlertCircle,
-  Loader2,
-  RefreshCw,
-} from "lucide-react";
-import { toast } from "sonner";
+import { useEffect, useRef } from "react";
+import { AlertCircle, RefreshCw } from "lucide-react";
 
-import api from "@/services/api";
+import { useFeed } from "@/hooks/useFeed";
 import PostCard from "./PostCard";
 
 export default function PostFeed() {
-  const [posts, setPosts] = useState([]);
+  const {
+    posts,
+    loading,
+    error,
+    reload,
+    hasMore,
+    loadingMore,
+    moreError,
+    loadMore,
+  } = useFeed({ addNewTo: "start" });
 
-  const [loading, setLoading] = useState(true);
-  const [refreshing, setRefreshing] = useState(false);
+  const endRef = useRef(null);
 
-  const [error, setError] = useState("");
-
-  const fetchPosts = useCallback(async (isRefresh = false) => {
-    try {
-      if (isRefresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-
-      setError("");
-
-      const response = await api.get("/post/feed");
-
-      if (!response.data?.success) {
-        throw new Error(
-          response.data?.message || "Failed to load feed"
-        );
-      }
-
-      setPosts(response.data.posts || []);
-    } catch (error) {
-      console.error("Fetch feed error:", error);
-
-      const message =
-        error.response?.data?.message ||
-        error.message ||
-        "Failed to load feed";
-
-      setError(message);
-
-      // Important:
-      // If posts already exist and refresh fails,
-      // keep showing the old posts.
-      if (isRefresh && posts.length > 0) {
-        toast.error("Couldn't refresh the feed");
-      }
-    } finally {
-      setLoading(false);
-      setRefreshing(false);
-    }
-  }, []);
+  // Load more shortly before the end is reached. After a failure this waits
+  // for "Try again" instead of asking over and over.
+  const canLoadMore = hasMore && !loadingMore && !moreError && !loading;
 
   useEffect(() => {
-    fetchPosts();
-  }, [fetchPosts]);
+    if (!canLoadMore || !endRef.current) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry.isIntersecting) loadMore();
+      },
+      { rootMargin: "1200px 0px" },
+    );
+
+    observer.observe(endRef.current);
+
+    return () => observer.disconnect();
+  }, [canLoadMore, loadMore, posts.length]);
 
   if (loading && posts.length === 0) {
     return (
       <div className="space-y-5">
-
         <FeedSkeleton />
         <FeedSkeleton />
       </div>
     );
   }
 
-
-
   if (error && posts.length === 0) {
-    return (
-      <FeedError
-        message={error}
-        onRetry={() => fetchPosts()}
-      />
-    );
+    return <FeedError message={error} onRetry={reload} />;
   }
 
-  /*
-   * --------------------------------
-   * LOADED FEED
-   * --------------------------------
-   */
+  if (posts.length === 0 && !hasMore) {
+    return <EmptyFeed />;
+  }
 
   return (
     <section>
+      <div className="space-y-5">
+        {posts.map((post) => (
+          <PostCard key={post._id} post={post} />
+        ))}
+      </div>
 
-      {/* Refresh error while old posts remain visible */}
-      {error && posts.length > 0 && (
-        <div className="mb-4 flex items-center justify-between rounded-xl border border-[#E4E1DB] bg-white px-4 py-3">
-          <div className="flex items-center gap-2 text-sm text-[#686A72]">
-            <AlertCircle
-              size={17}
-              className="text-[#FF4D00]"
-            />
+      <div ref={endRef} aria-live="polite" className="pt-5">
+        {loadingMore && <FeedSkeleton />}
 
-            <span>
-              Couldn't refresh your feed.
-            </span>
+        {moreError && (
+          <div className="flex items-center justify-between gap-3 rounded-xl border border-[#E4E1DB] bg-white px-4 py-3">
+            <div className="flex items-center gap-2 text-sm text-[#686A72]">
+              <AlertCircle size={17} className="shrink-0 text-[#FF4D00]" />
+              <span>Couldn't load more posts.</span>
+            </div>
+
+            <button
+              type="button"
+              onClick={loadMore}
+              className="shrink-0 text-sm font-semibold text-[#FF4D00] hover:text-[#D9430A]"
+            >
+              Try again
+            </button>
           </div>
+        )}
 
-          <button
-            type="button"
-            onClick={() => fetchPosts(true)}
-            disabled={refreshing}
-            className="text-sm font-semibold text-[#FF4D00] hover:text-[#D9430A]"
-          >
-            Try again
-          </button>
-        </div>
-      )}
-
-      {/* Empty state */}
-      {posts.length === 0 ? (
-        <EmptyFeed />
-      ) : (
-        <div className="space-y-5">
-          {posts.map((post) => (
-            <PostCard
-              key={post._id}
-              post={post}
-            />
-          ))}
-        </div>
-      )}
+        {!hasMore && !loadingMore && !moreError && (
+          <p className="py-4 text-center text-sm text-[#686A72] dark:text-neutral-400">
+            You're all caught up
+          </p>
+        )}
+      </div>
     </section>
   );
 }
 
-
-
 function FeedSkeleton() {
   return (
-    <div className="overflow-hidden rounded-2xl border border-[#E4E1DB] bg-white">
+    <div className="overflow-hidden rounded-xl border border-[#E4E1DB] bg-white">
       {/* Header */}
       <div className="flex items-center gap-3 px-5 py-4">
         <div className="h-10 w-10 animate-pulse rounded-full bg-[#EEECE8]" />

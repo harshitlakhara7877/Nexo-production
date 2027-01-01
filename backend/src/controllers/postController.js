@@ -1,18 +1,30 @@
-import sharp from "sharp";
-import cloudinary from "../config/cloudinary.js";
 import Post from "../models/Post.js";
 import User from "../models/User.js";
 import Comment from "../models/Comment.js";
 import { createNotification } from "../utils/createNotification.js";
+import {
+  deleteMediaFromCloudinary,
+  uploadMediaToCloudinary,
+} from "../utils/cloudinaryUpload.js";
+import { getPlayableVideoUrl } from "../utils/playableVideo.js";
+import { prepareImage } from "../utils/prepareImage.js";
+import { describeUploadError } from "../utils/uploadError.js";
+import {
+  emitBookmarkUpdate,
+  emitCommentCreated,
+  emitPostCreated,
+  emitPostDeleted,
+  emitPostUpdate,
+} from "../utils/realtime.js";
 
 
 export const addNewPost = async (req, res) => {
   try {
-    const { caption } = req.body;
+    const { caption } = req.body ?? {};
     const image = req.file;
     const authorId = req.id;
 
-    if (!image) return res.status(400).json({ message: 'Image required' });
+    if (!image) return res.status(400).json({ success: false, message: 'Image required' });
 
     const trimmedCaption = caption?.trim() || "";
 
@@ -26,73 +38,42 @@ export const addNewPost = async (req, res) => {
     const isVideo = image.mimetype.startsWith("video/");
     const mediaType = isVideo ? "video" : "image";
 
-    let cloudResponse;
+    const media = isVideo ? image.buffer : await prepareImage(image.buffer);
 
-    if (isVideo) {
-      cloudResponse = await new Promise((resolve, reject) => {
-        const uploadStream = cloudinary.uploader.upload_stream(
-          {
-            folder: "nexo/posts",
-            resource_type: "video",
-          },
-          (error, result) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve(result);
-            }
-          }
-        );
+    const cloudResponse = await uploadMediaToCloudinary(
+      media,
+      "nexo/posts",
+      mediaType
+    );
 
-        uploadStream.end(image.buffer);
+    let post;
+
+    try {
+      post = await Post.create({
+        caption: trimmedCaption,
+        mediaType,
+        image: {
+          url: isVideo
+            ? getPlayableVideoUrl(cloudResponse)
+            : cloudResponse.secure_url,
+          publicId: cloudResponse.public_id
+        },
+        author: authorId
       });
-    } else {
-      const optimizedImageBuffer = await sharp(image.buffer)
-        .resize({
-          width: 800,
-          height: 800,
-          fit: "inside",
-        })
-        .jpeg({
-          quality: 80,
-        })
-        .toBuffer();
-
-      cloudResponse = await new Promise((resolve, reject) => {
-        const uploadStream = cloudinary.uploader.upload_stream(
-          {
-            folder: "nexo/posts",
-            resource_type: "image",
-          },
-          (error, result) => {
-            if (error) {
-              reject(error);
-            } else {
-              resolve(result);
-            }
-          }
-        );
-
-        uploadStream.end(optimizedImageBuffer);
-      });
+    } catch (error) {
+      // Don't leave a file behind that no post points to.
+      await deleteMediaFromCloudinary(cloudResponse.public_id, mediaType).catch(
+        (cleanupError) => console.error("Post media cleanup error:", cleanupError)
+      );
+      throw error;
     }
-
-    console.log(cloudResponse);
-
-    const post = await Post.create({
-      caption: trimmedCaption,
-      mediaType,
-      image: {
-        url: cloudResponse.secure_url,
-        publicId: cloudResponse.public_id
-      },
-      author: authorId
-    });
 
     await User.findByIdAndUpdate(authorId, { $addToSet: { posts: post._id } });
 
     // for ui , we need author details
-    await post.populate({ path: 'author', select: '-password' });
+    await post.populate({ path: 'author', select: 'username name profilePicture' });
+
+    emitPostCreated(req.app.get("io"), post);
 
     return res.status(201).json({
       success: true,
@@ -101,7 +82,21 @@ export const addNewPost = async (req, res) => {
     })
 
   } catch (error) {
-    console.error("Get create post error:", error);
+    console.error("Create post error:", error);
+
+    const uploadError = describeUploadError(error);
+
+    if (uploadError) {
+      return res.status(uploadError.status).json({
+        success: false,
+        message: uploadError.message,
+      });
+    }
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to create post",
+    });
   }
 }
 
@@ -140,6 +135,42 @@ export const getSinglePost = async (req, res) => {
     return res.status(500).json({
       success: false,
       message: "Failed to fetch post",
+    });
+  }
+};
+
+// Current counts for posts already on screen. The app asks after its live
+// connection drops, since it may have missed updates. Posts that no longer
+// exist are simply left out of the answer.
+export const syncPosts = async (req, res) => {
+  try {
+    const requested = Array.isArray(req.body?.ids) ? req.body.ids : [];
+
+    const ids = requested
+      .filter((id) => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id))
+      .slice(0, 200);
+
+    const posts = await Post.find({ _id: { $in: ids } })
+      .select("likes comments")
+      .lean();
+
+    return res.status(200).json({
+      success: true,
+      posts: posts.map((post) => ({
+        _id: post._id,
+        likeCount: post.likes?.length || 0,
+        commentCount: post.comments?.length || 0,
+        isLiked: (post.likes || []).some(
+          (id) => String(id) === String(req.id)
+        ),
+      })),
+    });
+  } catch (error) {
+    console.error("Sync posts error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to refresh posts",
     });
   }
 };
@@ -239,6 +270,91 @@ export const getPostPreview = async (req, res) => {
 
 //feed
 
+const MAX_SEEN_POSTS = 2000;
+
+const getFeedLimit = (value) =>
+  Math.min(20, Math.max(1, Number.parseInt(value, 10) || 10));
+
+/*
+ * Other people's posts, best first for this person. `seenIds` are left out.
+ * Resolves to null when the account no longer exists.
+ */
+const getRankedPosts = async (userId, seenIds = []) => {
+  const currentUser = await User.findById(userId)
+    .select("following")
+    .lean();
+
+  if (!currentUser) return null;
+
+  // Include discovery posts, but exclude the current user's posts.
+  const candidates = await Post.find({
+    author: { $ne: currentUser._id },
+    ...(seenIds.length && { _id: { $nin: seenIds } }),
+  })
+    .sort({ createdAt: -1, _id: -1 })
+    .limit(500)
+    .populate({
+      path: "author",
+      select: "username name profilePicture",
+    })
+    .lean();
+
+  const followingSet = new Set(
+    (currentUser.following || []).map((id) =>
+      id.toString()
+    )
+  );
+
+  const now = Date.now();
+
+  const rankedPosts = candidates
+    .filter((post) => post.author)
+    .map((post) => {
+      const ageHours = Math.max(
+        0,
+        (now - new Date(post.createdAt).getTime()) /
+        (1000 * 60 * 60)
+      );
+
+      const likesCount = post.likes?.length || 0;
+      const commentsCount = post.comments?.length || 0;
+
+      const recencyScore =
+        24 / (1 + ageHours / 12);
+
+      const engagementScore =
+        2 * Math.log1p(likesCount) +
+        3 * Math.log1p(commentsCount);
+
+      const followingScore = followingSet.has(
+        post.author._id.toString()
+      )
+        ? 15
+        : 0;
+
+      return {
+        ...post,
+        feedScore:
+          recencyScore +
+          engagementScore +
+          followingScore,
+      };
+    });
+
+  rankedPosts.sort((a, b) => {
+    return (
+      b.feedScore - a.feedScore ||
+      new Date(b.createdAt).getTime() -
+      new Date(a.createdAt).getTime() ||
+      b._id.toString().localeCompare(
+        a._id.toString()
+      )
+    );
+  });
+
+  return rankedPosts.map(({ feedScore, ...post }) => post);
+};
+
 export const getAllPosts = async (req, res) => {
   try {
     const page = Math.max(
@@ -246,101 +362,23 @@ export const getAllPosts = async (req, res) => {
       Number.parseInt(req.query.page, 10) || 1
     );
 
-    const limit = Math.min(
-      20,
-      Math.max(
-        1,
-        Number.parseInt(req.query.limit, 10) || 10
-      )
-    );
+    const limit = getFeedLimit(req.query.limit);
+    const rankedPosts = await getRankedPosts(req.id);
 
-    const currentUser = await User.findById(req.id)
-      .select("following")
-      .lean();
-
-    if (!currentUser) {
+    if (!rankedPosts) {
       return res.status(404).json({
         success: false,
         message: "User not found",
       });
     }
 
-    // Include discovery posts, but exclude the current user's posts.
-    const candidates = await Post.find({
-      author: { $ne: currentUser._id },
-    })
-      .sort({ createdAt: -1, _id: -1 })
-      .limit(500)
-      .populate({
-        path: "author",
-        select: "username name profilePicture",
-      })
-      .lean();
-
-    const followingSet = new Set(
-      (currentUser.following || []).map((id) =>
-        id.toString()
-      )
-    );
-
-    const now = Date.now();
-
-    const rankedPosts = candidates
-      .filter((post) => post.author)
-      .map((post) => {
-        const ageHours = Math.max(
-          0,
-          (now - new Date(post.createdAt).getTime()) /
-          (1000 * 60 * 60)
-        );
-
-        const likesCount = post.likes?.length || 0;
-        const commentsCount = post.comments?.length || 0;
-
-        const recencyScore =
-          24 / (1 + ageHours / 12);
-
-        const engagementScore =
-          2 * Math.log1p(likesCount) +
-          3 * Math.log1p(commentsCount);
-
-        const followingScore = followingSet.has(
-          post.author._id.toString()
-        )
-          ? 15
-          : 0;
-
-        return {
-          ...post,
-          feedScore:
-            recencyScore +
-            engagementScore +
-            followingScore,
-        };
-      });
-
-    rankedPosts.sort((a, b) => {
-      return (
-        b.feedScore - a.feedScore ||
-        new Date(b.createdAt).getTime() -
-        new Date(a.createdAt).getTime() ||
-        b._id.toString().localeCompare(
-          a._id.toString()
-        )
-      );
-    });
-
     const totalPosts = rankedPosts.length;
     const totalPages = Math.ceil(totalPosts / limit);
     const startIndex = (page - 1) * limit;
 
-    const posts = rankedPosts
-      .slice(startIndex, startIndex + limit)
-      .map(({ feedScore, ...post }) => post);
-
     return res.status(200).json({
       success: true,
-      posts,
+      posts: rankedPosts.slice(startIndex, startIndex + limit),
       pagination: {
         currentPage: page,
         limit,
@@ -359,6 +397,50 @@ export const getAllPosts = async (req, res) => {
   }
 };
 
+/*
+ * The next posts for someone scrolling. The app sends the ids it already has.
+ *
+ * Page numbers don't work here: scores change with every like and with time,
+ * so posts move between pages and get repeated or skipped. Leaving out what
+ * was already sent can do neither.
+ */
+export const getMorePosts = async (req, res) => {
+  try {
+    const seen = Array.isArray(req.body?.seen) ? req.body.seen : [];
+
+    if (seen.length > MAX_SEEN_POSTS) {
+      return res.status(200).json({ success: true, posts: [], hasMore: false });
+    }
+
+    const seenIds = seen.filter(
+      (id) => typeof id === "string" && /^[0-9a-f]{24}$/i.test(id)
+    );
+
+    const limit = getFeedLimit(req.body?.limit);
+    const rankedPosts = await getRankedPosts(req.id, seenIds);
+
+    if (!rankedPosts) {
+      return res.status(404).json({
+        success: false,
+        message: "User not found",
+      });
+    }
+
+    return res.status(200).json({
+      success: true,
+      posts: rankedPosts.slice(0, limit),
+      hasMore: rankedPosts.length > limit,
+    });
+  } catch (error) {
+    console.error("Get more posts error:", error);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load more posts",
+    });
+  }
+};
+
 
 export const getUserPosts = async (req, res) => {
   try {
@@ -372,6 +454,11 @@ export const getUserPosts = async (req, res) => {
     })
   } catch (error) {
     console.log(error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load your posts",
+    });
   }
 }
 
@@ -487,7 +574,7 @@ export const likePost = async (req, res) => {
       },
     );
 
-    const updatedPost = await Post.findById(postId).select("likes");
+    const updatedPost = await Post.findById(postId).select("likes comments");
 
     if (!updatedPost) {
       return res.status(404).json({
@@ -495,6 +582,11 @@ export const likePost = async (req, res) => {
         message: "Post not found",
       });
     }
+
+    emitPostUpdate(req.app.get("io"), updatedPost, {
+      actorId: String(ownerId),
+      isLiked: true,
+    });
 
     // Notify the author only when a new like was added.
     if (result.modifiedCount > 0) {
@@ -529,7 +621,7 @@ export const dislikePost = async (req, res) => {
     const ownerId = req.id;
     const postId = req.params.id;
 
-    const post = await Post.findByIdAndUpdate(postId, { $pull: { likes: ownerId } }, { new: true });
+    const post = await Post.findByIdAndUpdate(postId, { $pull: { likes: ownerId } }, { returnDocument: "after" });
 
     if (!post) {
       return res.status(404).json({
@@ -538,7 +630,10 @@ export const dislikePost = async (req, res) => {
       })
     }
 
-    // implement socket io for real time notification
+    emitPostUpdate(req.app.get("io"), post, {
+      actorId: String(ownerId),
+      isLiked: false,
+    });
 
     return res.status(200).json({
       success: true,
@@ -562,12 +657,20 @@ export const addComment = async (req, res) => {
     const ownerId = req.id;
     const postId = req.params.id;
 
-    const { text } = req.body;
+    const text =
+      typeof req.body?.text === "string" ? req.body.text.trim() : "";
 
-    if (!text.trim()) {
+    if (!text) {
       return res.status(400).json({
         success: false,
         message: 'Comment is required'
+      })
+    }
+
+    if (text.length > 500) {
+      return res.status(400).json({
+        success: false,
+        message: 'Comment must be 500 characters or less'
       })
     }
 
@@ -583,15 +686,31 @@ export const addComment = async (req, res) => {
     const comment = await Comment.create({
       author: ownerId,
       post: postId,
-      text: text.trim()
+      text
     });
 
-    await Post.updateOne(
-      { _id: postId },
-      { $push: { comments: comment._id } }
-    )
+    const updatedPost = await Post.findByIdAndUpdate(
+      postId,
+      { $push: { comments: comment._id } },
+      { returnDocument: "after" }
+    ).select("likes comments");
+
+    // The author deleted the post while this comment was being saved.
+    if (!updatedPost) {
+      await Comment.deleteMany({ post: postId });
+
+      return res.status(404).json({
+        success: false,
+        message: 'Post not found'
+      })
+    }
 
     await comment.populate({ path: "author", select: "username profilePicture" });
+
+    const io = req.app.get("io");
+
+    emitPostUpdate(io, updatedPost);
+    emitCommentCreated(io, postId, comment);
 
     await createNotification({
       recipient: post.author,
@@ -599,14 +718,14 @@ export const addComment = async (req, res) => {
       type: "comment",
       post: post._id,
       comment: comment._id,
-      io: req.app.get("io"),
+      io,
     });
-    // implement socket io for real time notification
 
     return res.status(200).json({
       success: true,
       message: 'comment added',
       comment,
+      commentCount: updatedPost.comments.length,
     })
 
   } catch (error) {
@@ -649,6 +768,11 @@ export const getCommentsOfPost = async (req, res) => {
 
   } catch (error) {
     console.log(error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to load comments",
+    });
   }
 }
 
@@ -686,11 +810,21 @@ export const deletePost = async (req, res) => {
     // delete associated comment with post
     await Comment.deleteMany({ post: postId });
 
+    // and drop it from everyone's saved posts
+    await User.updateMany(
+      { bookmarks: postId },
+      { $pull: { bookmarks: postId } }
+    );
+
+    emitPostDeleted(req.app.get("io"), postId);
+
     if (publicId) {
       try {
-        await cloudinary.uploader.destroy(publicId, {
-          resource_type: "image",
-        });
+        // Cloudinary only finds a video when told it is one.
+        await deleteMediaFromCloudinary(
+          publicId,
+          post.mediaType === "video" ? "video" : "image"
+        );
       } catch (cloudinaryError) {
         console.error(
           "Failed to delete post image from Cloudinary:",
@@ -707,6 +841,11 @@ export const deletePost = async (req, res) => {
 
   } catch (error) {
     console.log(error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to delete post",
+    });
   }
 }
 
@@ -746,6 +885,8 @@ export const bookmarkPost = async (req, res) => {
         { $pull: { bookmarks: post._id } }
       );
 
+      emitBookmarkUpdate(req.app.get("io"), userId, postId, false);
+
       return res.status(200).json({
         success: true,
         isBookmarked: false,
@@ -757,6 +898,8 @@ export const bookmarkPost = async (req, res) => {
       { _id: userId },
       { $addToSet: { bookmarks: post._id } }
     );
+
+    emitBookmarkUpdate(req.app.get("io"), userId, postId, true);
 
     return res.status(200).json({
       success: true,

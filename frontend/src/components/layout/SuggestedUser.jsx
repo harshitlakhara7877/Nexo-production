@@ -1,13 +1,11 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { LoaderCircle, Users } from "lucide-react";
-import { toast } from "sonner";
+import { Users } from "lucide-react";
 
 import { useAuth } from "@/context/AuthContext";
-import {
-  followOrUnfollow,
-  getSuggesetedUsers,
-} from "@/services/userService";
+import { useFollow } from "@/context/FollowContext";
+import { useReconnect } from "@/hooks/useSocketEvent";
+import { getSuggesetedUsers } from "@/services/userService";
 
 import {
   Avatar,
@@ -21,16 +19,15 @@ const PREVIEW_LIMIT = 5;
 const SuggestedUser = () => {
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { isFollowing: isFollowingUser, toggleFollow } = useFollow();
 
   const [suggestedUsers, setSuggestedUsers] = useState([]);
-  const [followingStates, setFollowingStates] = useState({});
-  const [followingUserId, setFollowingUserId] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [showAll, setShowAll] = useState(false);
 
   // Fetch suggested users
-  const fetchSuggestedUsers = useCallback(async () => {
+  const fetchSuggestedUsers = useCallback(async (quiet = false) => {
     if (!user?._id) {
       setSuggestedUsers([]);
       setLoading(false);
@@ -38,7 +35,7 @@ const SuggestedUser = () => {
     }
 
     try {
-      setLoading(true);
+      if (!quiet) setLoading(true);
       setError("");
 
       const response = await getSuggesetedUsers();
@@ -54,25 +51,11 @@ const SuggestedUser = () => {
 
       setSuggestedUsers(users);
 
-      // Initialize follow states from the current user's following list.
-      const initialStates = {};
-
-      users.forEach((suggestedUser) => {
-        initialStates[suggestedUser._id] = (
-          user.following || []
-        ).some(
-          (followingUser) =>
-            String(
-              typeof followingUser === "object"
-                ? followingUser._id
-                : followingUser
-            ) === String(suggestedUser._id)
-        );
-      });
-
-      setFollowingStates(initialStates);
     } catch (err) {
       console.error("Suggested users error:", err);
+
+      // Keep the list that is already there if a background reload fails.
+      if (quiet) return;
 
       setError(
         err.response?.data?.message ||
@@ -89,54 +72,30 @@ const SuggestedUser = () => {
   }, [fetchSuggestedUsers]);
 
 
-  const handleFollow = async (suggestedUserId) => {
-    if (!suggestedUserId || followingUserId !== null) return;
+  // Reload after a follow or unfollow anywhere in the app: to fill the gap
+  // left by someone just followed, or to offer someone just unfollowed.
+  const followingCount = user?.following?.length ?? 0;
+  const loadedForRef = useRef(followingCount);
 
-    if (String(suggestedUserId) === String(user?._id)) return;
+  useEffect(() => {
+    if (loadedForRef.current === followingCount) return;
 
-    const currentlyFollowing = Boolean(
-      followingStates[suggestedUserId]
-    );
+    const timer = setTimeout(() => {
+      loadedForRef.current = followingCount;
+      fetchSuggestedUsers(true);
+    }, 600);
 
-    try {
-      setFollowingUserId(suggestedUserId);
+    return () => clearTimeout(timer);
+  }, [followingCount, fetchSuggestedUsers]);
 
-      const response = await followOrUnfollow(suggestedUserId);
-      const data = response?.data ?? response;
+  useReconnect(() => fetchSuggestedUsers(true));
 
-      if (!data?.success) {
-        throw new Error(
-          data?.message || "Failed to update follow status."
-        );
-      }
+  // Someone you follow is never a suggestion. If the follow fails, they return.
+  const suggestions = suggestedUsers.filter(
+    (suggestedUser) => !isFollowingUser(suggestedUser),
+  );
 
-      const nowFollowing =
-        typeof data.isFollowing === "boolean"
-          ? data.isFollowing
-          : !currentlyFollowing;
-
-      // Update only the button state. Keep the user visible.
-      setFollowingStates((previous) => ({
-        ...previous,
-        [suggestedUserId]: nowFollowing,
-      }));
-
-      toast.success(data.message);
-    } catch (err) {
-      console.error("Follow user error:", err);
-
-      toast.error(
-        err.response?.data?.message ||
-          err.message ||
-          "Failed to update follow status."
-      );
-    } finally {
-      setFollowingUserId(null);
-    }
-  };
-
-
-  const visibleUsers = showAll ? suggestedUsers : suggestedUsers.slice(0, PREVIEW_LIMIT);
+  const visibleUsers = showAll ? suggestions : suggestions.slice(0, PREVIEW_LIMIT);
 
   // Loading state
   if (loading) {
@@ -178,7 +137,7 @@ const SuggestedUser = () => {
         <Button
           type="button"
           variant="link"
-          onClick={fetchSuggestedUsers}
+          onClick={() => fetchSuggestedUsers()}
           className="mt-2 h-auto px-0 text-[#FF4D00]"
         >
           Try again
@@ -197,7 +156,7 @@ const SuggestedUser = () => {
       </div>
 
       {/* Users */}
-      {suggestedUsers.length === 0 ? (
+      {suggestions.length === 0 ? (
         <div className="rounded-xl border border-dashed border-[#E4E1DB] dark:border-[#262626] p-5 text-center">
           <Users className="mx-auto mb-2 size-6 text-muted-foreground" />
 
@@ -214,9 +173,6 @@ const SuggestedUser = () => {
           <div className="space-y-4">
             {visibleUsers.map((suggestedUser) => {
               const id = suggestedUser._id;
-              const isFollowing = Boolean(followingStates[id]);
-              const isProcessing =
-                String(followingUserId) === String(id);
               const username = suggestedUser.username;
 
               return (
@@ -263,26 +219,14 @@ const SuggestedUser = () => {
                     </span>
                   </button>
 
-                  {/* Follow / Following toggle */}
                   <Button
                     type="button"
-                    variant={isFollowing ? "outline" : "ghost"}
+                    variant="ghost"
                     size="sm"
-                    disabled={followingUserId !== null}
-                    onClick={() => handleFollow(id)}
-                    className={`h-8 shrink-0 px-2 text-xs cursor-pointer font-semibold ${
-                      isFollowing
-                        ? "border-border text-foreground hover:bg-muted dark:border-[#333] dark:hover:bg-[#222]"
-                        : "text-[#FF4D00] hover:bg-orange-100 dark:hover:bg-[#2A180E] hover:text-[#D9430A]"
-                    }`}
+                    onClick={() => toggleFollow(id)}
+                    className="h-8 shrink-0 cursor-pointer px-2 text-xs font-semibold text-[#FF4D00] hover:bg-orange-100 hover:text-[#D9430A] dark:hover:bg-[#2A180E]"
                   >
-                    {isProcessing ? (
-                      <LoaderCircle className="size-4 animate-spin" />
-                    ) : isFollowing ? (
-                      "Following"
-                    ) : (
-                      "Follow"
-                    )}
+                    Follow
                   </Button>
                 </div>
               );
@@ -290,7 +234,7 @@ const SuggestedUser = () => {
           </div>
 
           {/* See all / Show less */}
-          {suggestedUsers.length > PREVIEW_LIMIT && (
+          {suggestions.length > PREVIEW_LIMIT && (
             <Button
               type="button"
               variant="ghost"
@@ -301,7 +245,7 @@ const SuggestedUser = () => {
             >
               {showAll
                 ? "Show less"
-                : `See all (${suggestedUsers.length})`}
+                : `See all (${suggestions.length})`}
             </Button>
           )}
         </>

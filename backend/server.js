@@ -10,6 +10,8 @@ import postRoutes from "./src/routes/postRoutes.js";
 import notificationRoutes from "./src/routes/notificationRoutes.js";
 import storyRoutes from "./src/routes/storyRoutes.js";
 import { getPostPreview } from "./src/controllers/postController.js";
+import errorMiddleware from "./src/middleware/errorMiddleware.js";
+import { startStoryExpiry } from "./src/utils/expireStories.js";
 import { initializeSocket } from "./src/socket/socket.js";
 import http from "http"
 dotenv.config();
@@ -61,12 +63,16 @@ app.use("/post", postRoutes);
 app.use("/story", storyRoutes);
 app.use("/notifications", notificationRoutes);
 
+// Must stay after every route.
+app.use(errorMiddleware);
+
 
 const PORT = process.env.PORT || 5000;
 
 // console.log("mongo start")
 
 await connectDB();
+startStoryExpiry();
 
 server.listen(PORT, ()=>{
   console.log(`server is listening on port ${PORT}`)

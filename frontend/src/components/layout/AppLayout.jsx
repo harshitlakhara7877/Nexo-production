@@ -54,7 +54,7 @@ const AppLayout = () => {
         }}
       />
 
-      <div className="flex min-h-screen w-full min-w-0 md:pl-[72px]">
+      <div className="flex min-h-screen w-full min-w-0 pl-[78px]">
         <main className="min-w-0 flex-1">
           <Outlet />
         </main>

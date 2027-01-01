@@ -1,6 +1,7 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useRef, useState, useCallback } from "react";
 import { Plus } from "lucide-react";
 import { useAuth } from "@/context/AuthContext";
+import { useReconnect, useSocketEvent } from "@/hooks/useSocketEvent";
 import { getFeedStories } from "@/services/storyService";
 import StoryViewer from "./StoryViewer";
 import CreateStoryDialog from "./CreateStoryDialog";
@@ -12,13 +13,36 @@ export default function StoriesRow() {
   const [activeGroupIndex, setActiveGroupIndex] = useState(null);
   const [createOpen, setCreateOpen] = useState(false);
 
+  // Reloading while someone is watching would move the list underneath them,
+  // so it waits until they close the viewer.
+  const viewerOpenRef = useRef(false);
+  const needsReloadRef = useRef(false);
+  const [nextExpiryInMs, setNextExpiryInMs] = useState(null);
+
+  useEffect(() => {
+    viewerOpenRef.current = activeGroupIndex !== null;
+  }, [activeGroupIndex]);
+
   const fetchStories = useCallback(async () => {
+    if (viewerOpenRef.current) {
+      needsReloadRef.current = true;
+      return;
+    }
+
     try {
       setLoading(true);
       const res = await getFeedStories();
+
+      // The viewer was opened while this was loading.
+      if (viewerOpenRef.current) {
+        needsReloadRef.current = true;
+        return;
+      }
+
       const groups = res?.storyGroups || res?.stories || [];
       if (Array.isArray(groups)) {
         setStoryGroups(groups);
+        setNextExpiryInMs(res?.nextExpiryInMs ?? null);
       }
     } catch (err) {
       console.error("Failed to load feed stories:", err);
@@ -27,9 +51,34 @@ export default function StoriesRow() {
     }
   }, []);
 
+  // Following or unfollowing someone changes whose stories belong here.
+  const followingCount = user?.following?.length ?? 0;
+
   useEffect(() => {
     fetchStories();
-  }, [fetchStories]);
+  }, [fetchStories, followingCount]);
+
+  useSocketEvent("story:changed", fetchStories);
+  useReconnect(fetchStories);
+
+  // Drop a story from the row the moment its 24 hours are over.
+  useEffect(() => {
+    if (nextExpiryInMs === null) return;
+
+    const timer = setTimeout(fetchStories, Math.max(nextExpiryInMs, 0) + 1000);
+
+    return () => clearTimeout(timer);
+  }, [nextExpiryInMs, storyGroups, fetchStories]);
+
+  const handleViewerClose = () => {
+    setActiveGroupIndex(null);
+    viewerOpenRef.current = false;
+
+    if (needsReloadRef.current) {
+      needsReloadRef.current = false;
+      fetchStories();
+    }
+  };
 
   const currentUserId = String(user?._id || user?.id || "");
 
@@ -49,10 +98,52 @@ export default function StoriesRow() {
     }
   };
 
+  // Update the open viewer's data directly. Refetching here would swap the
+  // list underneath it while it is moving to the next story.
   const handleStoryDeleted = (deletedId) => {
-    // Refresh feed stories
-    fetchStories();
+    setStoryGroups((groups) =>
+      groups
+        .map((group) => ({
+          ...group,
+          stories: group.stories.filter((s) => s._id !== deletedId),
+        }))
+        .filter((group) => group.stories.length > 0),
+    );
   };
+
+  const handleStoryUpdated = useCallback(
+    (storyId, update) => {
+      setStoryGroups((groups) =>
+        groups.map((group) => {
+          if (!group.stories.some((s) => s._id === storyId)) return group;
+
+          const stories = group.stories.map((s) =>
+            s._id === storyId ? { ...s, ...update(s) } : s,
+          );
+
+          return {
+            ...group,
+            stories,
+            hasUnviewed:
+              !group.isOwn &&
+              stories.some(
+                (s) =>
+                  !(s.viewers || []).some(
+                    (v) =>
+                      String(v?.user?._id || v?.user || v) === currentUserId,
+                  ),
+              ),
+          };
+        }),
+      );
+    },
+    [currentUserId],
+  );
+
+  // Someone viewed or liked one of our stories.
+  useSocketEvent("story:updated", ({ storyId, viewers, likes }) =>
+    handleStoryUpdated(storyId, () => ({ viewers, likes })),
+  );
 
   const isGroupUnviewed = (group) => {
     if (typeof group?.hasUnviewed === "boolean") return group.hasUnviewed;
@@ -177,8 +268,9 @@ export default function StoriesRow() {
           storyGroups={storyGroups}
           initialGroupIndex={activeGroupIndex}
           currentUserId={currentUserId}
-          onClose={() => setActiveGroupIndex(null)}
+          onClose={handleViewerClose}
           onStoryDeleted={handleStoryDeleted}
+          onStoryUpdated={handleStoryUpdated}
         />
       )}
 

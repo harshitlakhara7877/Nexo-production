@@ -5,6 +5,8 @@ import App from "./App.jsx";
 import { Toaster } from "./components/ui/sonner";
 import { AuthProvider } from "./context/AuthContext";
 import { BrowserRouter } from "react-router-dom";
+import { FollowProvider } from "./context/FollowContext";
+import { PostProvider } from "./context/PostContext";
 import { NotificationProvider } from "./context/NotificationContext";
 import { ThemeProvider } from "./context/ThemeContext";
 
@@ -13,10 +15,14 @@ createRoot(document.getElementById("root")).render(
     <BrowserRouter>
       <ThemeProvider>
         <AuthProvider>
-          <NotificationProvider>
-            <App />
-            <Toaster />
-          </NotificationProvider>
+          <FollowProvider>
+            <PostProvider>
+              <NotificationProvider>
+                <App />
+                <Toaster />
+              </NotificationProvider>
+            </PostProvider>
+          </FollowProvider>
         </AuthProvider>
       </ThemeProvider>
     </BrowserRouter>

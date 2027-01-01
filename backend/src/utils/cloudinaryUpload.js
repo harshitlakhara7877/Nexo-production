@@ -1,7 +1,5 @@
-import { resolve } from "dns";
 import cloudinary from "../config/cloudinary.js";
 import { Readable } from "stream";
-import { error } from "console";
 
 export const uploadToCloudinary = (buffer, folder = "nexo") => {
   return new Promise((resolve, reject) => {

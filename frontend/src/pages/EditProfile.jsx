@@ -34,7 +34,8 @@ export default function EditProfile() {
 
   /*
    * Keep the form synchronized if the authenticated
-   * user changes while this page is mounted.
+   * user changes while this page is mounted. Keyed on the id so that
+   * following someone from the sidebar doesn't discard unsaved edits.
    */
   useEffect(() => {
     if (!user) return;
@@ -42,7 +43,7 @@ export default function EditProfile() {
     setName(user.name || "");
     setBio(user.bio || "");
     setPreviewUrl(user.profilePicture?.url || "");
-  }, [user]);
+  }, [user?._id]);
 
   /*
    * Clean up temporary object URL when the component

@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Route, Routes } from "react-router-dom";
+import { Navigate, Route, Routes } from "react-router-dom";
 import Landing from "./pages/Landing";
 import ProtectedRoute from "./components/ProtectedRoute";
 import Home from "./pages/Home";
@@ -41,6 +41,9 @@ function App() {
             <Route path="/post/:id" element={<Post />} />
           </Route>
         </Route>
+
+        {/* Unknown addresses go to the landing page (or Home if logged in). */}
+        <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
     </>
   );
